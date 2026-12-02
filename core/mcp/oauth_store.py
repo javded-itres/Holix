@@ -1,8 +1,11 @@
 """OAuth tokens for a remote MCP server, refreshed before the bridge starts.
 
 Tokens live under ``profiles/<profile>/data/mcp-oauth/<server>.json`` and are
-not written into the profile config. ``holix mcp login`` fills the file.
-``bridge_http_to_stdio`` reads a fresh access token into the child environment.
+not written into the profile config. The file is AES-256-GCM. The 32-byte
+seal sits beside it in ``.seal`` (mode ``0600``). A plain JSON file from an
+earlier local build is still read, then rewritten sealed. ``holix mcp login``
+fills the file. ``bridge_http_to_stdio`` reads a fresh access token into the
+child environment.
 """
 
 from __future__ import annotations
@@ -18,9 +21,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
 logger = logging.getLogger(__name__)
 
 _SKEW_S = 60
+_MAGIC = b"HXOA1"
+_NONCE = 12
+_SEAL_LEN = 32
 
 
 @dataclass
@@ -56,14 +65,43 @@ def token_path(profile: str, server: str) -> Path:
     return root / "data" / "mcp-oauth" / f"{safe}.json"
 
 
-def load_token(profile: str, server: str) -> OAuthToken | None:
-    path = token_path(profile, server)
-    if not path.is_file():
-        return None
+def _seal_path(directory: Path) -> Path:
+    return directory / ".seal"
+
+
+def _load_seal(directory: Path) -> bytes:
+    path = _seal_path(directory)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
+        raw = path.read_bytes()
+    except OSError:
+        raw = b""
+    if len(raw) == _SEAL_LEN:
+        return raw
+    directory.mkdir(parents=True, exist_ok=True)
+    material = os.urandom(_SEAL_LEN)
+    path.write_bytes(material)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return material
+
+
+def _close_blob(material: bytes, plain: bytes) -> bytes:
+    nonce = os.urandom(_NONCE)
+    box = AESGCM(material).encrypt(nonce, plain, None)
+    return _MAGIC + nonce + box
+
+
+def _open_blob(material: bytes, blob: bytes) -> bytes:
+    if len(blob) < len(_MAGIC) + _NONCE + 16 or not blob.startswith(_MAGIC):
+        raise ValueError("sealed token is truncated")
+    offset = len(_MAGIC)
+    nonce = blob[offset : offset + _NONCE]
+    return AESGCM(material).decrypt(nonce, blob[offset + _NONCE :], None)
+
+
+def _token_from_mapping(data: dict[str, Any]) -> OAuthToken | None:
     access = str(data.get("access_token") or "")
     refresh = str(data.get("refresh_token") or "")
     endpoint = str(data.get("token_endpoint") or "")
@@ -84,12 +122,36 @@ def load_token(profile: str, server: str) -> OAuthToken | None:
     )
 
 
+def load_token(profile: str, server: str) -> OAuthToken | None:
+    path = token_path(profile, server)
+    if not path.is_file():
+        return None
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    sealed = raw.startswith(_MAGIC)
+    try:
+        if sealed:
+            parsed = json.loads(_open_blob(_load_seal(path.parent), raw))
+        else:
+            parsed = json.loads(raw)
+    except (OSError, ValueError, json.JSONDecodeError, UnicodeError, InvalidTag):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    found = _token_from_mapping(parsed)
+    if found is not None and not sealed:
+        save_token(profile, server, found)
+    return found
+
+
 def save_token(profile: str, server: str, token: OAuthToken) -> None:
     path = token_path(profile, server)
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Local profile secret. POSIX mode is 0600 below. Not a shared store.
-    payload = json.dumps(token.as_dict(), indent=2)  # lgtm[py/clear-text-storage-sensitive-data]
-    path.write_text(payload, encoding="utf-8")  # lgtm[py/clear-text-storage-sensitive-data]
+    material = _load_seal(path.parent)
+    plain = json.dumps(token.as_dict(), separators=(",", ":")).encode("utf-8")
+    path.write_bytes(_close_blob(material, plain))
     try:
         os.chmod(path, 0o600)
     except OSError:

@@ -16,6 +16,7 @@
 ### Fixed
 
 - **Skill inline shell** — the usual skill parser now redacts `` !`command` `` as well. `skill_view` no longer shows the command.
+- **MCP OAuth** — the profile token file is AES-256-GCM. A plain JSON file already on disk is read once and rewritten sealed.
 
 ### Tests
 

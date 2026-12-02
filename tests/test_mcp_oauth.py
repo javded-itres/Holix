@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 
@@ -49,8 +50,13 @@ def test_refresh_and_bridge_keep_the_bearer_out_of_argv() -> None:
     updated = refresh_token(load_token("default", "docs"), post=post)  # type: ignore[arg-type]
     save_token("default", "docs", updated)
     path = token_path("default", "docs")
+    raw = path.read_bytes()
+    assert raw.startswith(b"HXOA1")
+    assert b"new-access" not in raw
+    assert b"refresh-me" not in raw
     if os.name == "posix":
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE((path.parent / ".seal").stat().st_mode) == 0o600
     assert fresh_authorization("default", "docs") == "Bearer new-access"
 
     cfg = MCPServerConfig.from_dict(
@@ -61,6 +67,29 @@ def test_refresh_and_bridge_keep_the_bearer_out_of_argv() -> None:
     assert "new-access" not in joined
     assert "Authorization:${MCP_HEADER_Authorization}" in launched.args
     assert launched.env["MCP_HEADER_Authorization"] == "Bearer new-access"
+
+
+def test_legacy_json_token_is_reread_sealed() -> None:
+    path = token_path("default", "legacy")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "access_token": "legacy-access",
+                "refresh_token": "legacy-refresh",
+                "expires_at": 0,
+                "token_endpoint": "https://auth.example/token",
+                "client_id": "holix",
+            }
+        ),
+        encoding="utf-8",
+    )
+    found = load_token("default", "legacy")
+    assert found is not None
+    assert found.access_token == "legacy-access"
+    raw = path.read_bytes()
+    assert raw.startswith(b"HXOA1")
+    assert b"legacy-access" not in raw
 
 
 def test_discover_and_register_use_injected_http() -> None:
