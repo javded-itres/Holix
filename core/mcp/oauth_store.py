@@ -88,7 +88,7 @@ def save_token(profile: str, server: str, token: OAuthToken) -> None:
     path = token_path(profile, server)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Local profile secret. POSIX mode is 0600 below. Not a shared store.
-    payload = json.dumps(token.as_dict(), indent=2)
+    payload = json.dumps(token.as_dict(), indent=2)  # lgtm[py/clear-text-storage-sensitive-data]
     path.write_text(payload, encoding="utf-8")  # lgtm[py/clear-text-storage-sensitive-data]
     try:
         os.chmod(path, 0o600)
