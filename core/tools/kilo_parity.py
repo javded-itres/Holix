@@ -247,8 +247,93 @@ class SessionWorktreeTool(BaseTool):
         return _dump({"ok": False, "error": f"unknown action: {action}"})
 
 
+def _messenger_notify() -> tuple[int | None, int | None, int | None]:
+    """Telegram chat id, or MAX user id and chat id, from the current run."""
+    from core.tools.execution_context import get_chat_delivery_bridge
+
+    bridge = get_chat_delivery_bridge()
+    if bridge is None:
+        return None, None, None
+
+    def as_int(value: object) -> int | None:
+        if value is None:
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    user = getattr(bridge, "_user_id", None)
+    chat = getattr(bridge, "_chat_id", None) or getattr(bridge, "chat_id", None)
+    if user is not None:
+        return None, as_int(user), as_int(chat)
+    return as_int(chat), None, None
+
+
+class SessionPrTool(BaseTool):
+    def __init__(self) -> None:
+        super().__init__()
+        self.name = "session_pr"
+        self.description = (
+            "Watch one GitHub pull request from this chat. action=bind | status | unbind. "
+            "bind takes owner/repo#N or a GitHub pull URL. The gateway polls about every "
+            "3 minutes. A new failing check or a new review comment continues this chat: "
+            "fix, push, and reply on that PR. Green checks and an unchanged red set do "
+            "not start a turn. The gateway must be running."
+        )
+        self.risk_level = "medium"
+        self.parameters = {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["bind", "status", "unbind"]},
+                "pr": {
+                    "type": "string",
+                    "description": "owner/repo#N or a https://github.com/.../pull/N URL",
+                },
+            },
+            "required": ["action"],
+        }
+
+    async def execute(self, action: str, pr: str = "") -> str:
+        from core.runtime.pr_watch import (
+            bind_watch,
+            parse_pr_ref,
+            unbind_watch,
+            watch_for_conversation,
+        )
+
+        profile = get_profile_name()
+        conversation = get_conversation_id()
+        act = (action or "").strip().lower()
+        if act == "status":
+            watch = watch_for_conversation(profile, conversation)
+            return _dump({"ok": True, "watch": None if watch is None else watch.as_dict()})
+        if act == "unbind":
+            removed = unbind_watch(profile, conversation)
+            return _dump({"ok": removed})
+        if act != "bind":
+            return _dump({"ok": False, "error": f"unknown action: {action}"})
+        parsed = parse_pr_ref(pr)
+        if parsed is None or not parsed[0]:
+            return _dump({"ok": False, "error": "pr must be owner/repo#N or a GitHub pull URL"})
+        repo, number = parsed
+        tg, max_user, max_chat = _messenger_notify()
+        watch = bind_watch(
+            profile,
+            conversation,
+            repo=repo,
+            number=number,
+            workspace=_workspace(),
+            notify_chat_id=tg,
+            notify_max_user_id=max_user,
+            notify_max_chat_id=max_chat,
+        )
+        return _dump({"ok": True, "watch": watch.as_dict()})
+
+
 def register_kilo_parity_tools(registry: Any) -> None:
     registry.register(WorkspaceSnapshotTool())
     registry.register(SemanticSearchTool())
     registry.register(SessionGoalTool())
     registry.register(SessionWorktreeTool())
+    registry.register(SessionPrTool())

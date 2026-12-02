@@ -106,6 +106,9 @@ class SkillViewTool(BaseTool):
         header = [f"# {want}", f"Description: {desc}"]
         if tags:
             header.append(f"Tags: {tags}")
+        refused = int(skill.get("inline_shell_refused") or 0)
+        if refused:
+            header.append(f"Inline shell removed: {refused} command(s) were not run.")
         return "\n".join(header) + "\n\n" + body
 
 

@@ -8,6 +8,7 @@ dramatically reducing token usage.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from openai import AsyncOpenAI
@@ -40,7 +41,27 @@ Example format:
 - **Created**: `api/models.py` — UserCreate and UserResponse Pydantic models
 - **Context**: User prefers async code, project uses uvicorn
 - **Key fact**: API key is stored in settings.API_KEY
+
+State the objective once. Do not add a standing "continue the session goal" reminder.
 """
+
+_SHORTER_PROMPT = """Rewrite the notes below as at most 12 short bullet points.
+Keep file paths, decisions, and the single current objective.
+Drop greetings, repeated reminders, and "continue the session goal" lines.
+No preamble."""
+
+_GOAL_LOOP = re.compile(r"(?i)^continue the session goal\b.*$")
+
+
+def summary_too_long(text: str) -> bool:
+    body = text or ""
+    return len(body) > 1800 or body.count("\n") > 30
+
+
+def strip_goal_loops(text: str) -> str:
+    """Drop reminder lines that would be re-injected after every compression."""
+    kept = [line for line in (text or "").splitlines() if not _GOAL_LOOP.match(line.strip())]
+    return "\n".join(kept).strip()
 
 
 def _turn_safe_recent_slice(
@@ -54,8 +75,10 @@ def _turn_safe_recent_slice(
     start = max(0, len(messages) - keep_recent)
     while start > 0 and messages[start].get("role") == "tool":
         start -= 1
-    if start > 0 and messages[start].get("role") == "assistant" and messages[start].get(
-        "tool_calls"
+    if (
+        start > 0
+        and messages[start].get("role") == "assistant"
+        and messages[start].get("tool_calls")
     ):
         while start > 0 and messages[start - 1].get("role") == "tool":
             start -= 1
@@ -140,19 +163,40 @@ class ContextCompressor:
             Summary text.
         """
         try:
-            response = await self.client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role": "system", "content": _COMPRESSION_PROMPT},
-                    {"role": "user", "content": f"Summarize this conversation:\n\n{conversation_text}"},
-                ],
-                temperature=0.3,  # Low temperature for consistent summaries
+            summary = strip_goal_loops(
+                await self._complete(
+                    _COMPRESSION_PROMPT, f"Summarize this conversation:\n\n{conversation_text}"
+                )
             )
-            return response.choices[0].message.content or "Summary unavailable."
+        except Exception as first_error:
+            try:
+                summary = strip_goal_loops(
+                    await self._complete(
+                        _SHORTER_PROMPT,
+                        conversation_text[:8000],
+                    )
+                )
+            except Exception:
+                return self._fallback_summary(conversation_text, str(first_error))
+        if summary_too_long(summary):
+            try:
+                shorter = strip_goal_loops(await self._complete(_SHORTER_PROMPT, summary))
+            except Exception:
+                shorter = ""
+            if shorter and (not summary_too_long(shorter) or len(shorter) < len(summary)):
+                summary = shorter
+        return summary or "Summary unavailable."
 
-        except Exception as e:
-            # If LLM summarization fails, create a basic extractive summary
-            return self._fallback_summary(conversation_text, str(e))
+    async def _complete(self, instruction: str, user_text: str) -> str:
+        response = await self.client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": instruction},
+                {"role": "user", "content": user_text},
+            ],
+            temperature=0.3,
+        )
+        return (response.choices[0].message.content or "").strip()
 
     def _fallback_summary(self, conversation_text: str, error: str) -> str:
         """Create a basic summary when LLM summarization fails.

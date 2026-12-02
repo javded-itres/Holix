@@ -28,6 +28,8 @@ class MCPServerConfig:
     # common
     timeout: float = 30.0
     default_risk_level: str = "medium"  # no|low|medium|high ; used as baseline for guard
+    # Remote HTTP: refresh a stored OAuth token into Authorization at connect time.
+    oauth: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d = {
@@ -36,6 +38,8 @@ class MCPServerConfig:
             "timeout": self.timeout,
             "default_risk_level": self.default_risk_level,
         }
+        if self.oauth:
+            d["oauth"] = True
         if self.transport == "stdio":
             if self.command:
                 d["command"] = self.command
@@ -78,7 +82,14 @@ class MCPServerConfig:
             headers={str(k): str(v) for k, v in headers.items()},
             timeout=float(resolved.get("timeout", 30.0)),
             default_risk_level=resolved.get("default_risk_level", "medium"),
+            oauth=_as_bool(resolved.get("oauth", False)),
         )
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
 
 
 def validate_server_config(cfg: MCPServerConfig) -> list[str]:

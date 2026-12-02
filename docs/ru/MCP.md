@@ -112,7 +112,11 @@ holix mcp install https://github.com/org/my-mcp-server
 holix mcp add my-custom
 holix mcp add docs --transport http --url https://example.com/mcp
 holix mcp add docs --transport http --url http://127.0.0.1:4000/mcp --header "Authorization: Bearer $TOKEN"
+holix mcp add docs --transport http --url https://example.com/mcp --oauth
+holix mcp login docs
 ```
+
+`--oauth` записывает у сервера `oauth: true`. `holix mcp login <имя>` открывает браузер, проходит loopback PKCE и сохраняет refresh token в `profiles/<профиль>/data/mcp-oauth/<имя>.json` (AES-256-GCM, права `0600`). При следующем запуске моста gateway обновляет access token, если до истечения меньше 60 секунд, и передаёт `Authorization: Bearer …` в окружении дочернего процесса. В командную строку bearer не попадает. Если у сервера нет discovery или регистрации клиента, оставьте статический `--header`. Ответ 401 у уже открытого соединения ждёт следующего подключения.
 
 Перед работой в чате: `holix mcp test <имя>`.
 

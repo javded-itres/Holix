@@ -103,6 +103,10 @@ def parse_skill_file(path: Path, *, root: Path | None = None) -> dict[str, Any] 
     body = parts[2].strip()
     bundle_dir = path.parent
     body = body.replace("{baseDir}", str(bundle_dir))
+    from core.skills.shell_gate import gate_skill_markdown
+
+    allow = bool(metadata.get("allow_inline_shell"))
+    body, refused = gate_skill_markdown(body, allow=allow)
 
     name = metadata.get("name") or path.parent.name if path.name == "SKILL.md" else path.stem
     name = _slugify(str(name))
@@ -120,6 +124,7 @@ def parse_skill_file(path: Path, *, root: Path | None = None) -> dict[str, Any] 
         "content": body,
         "filepath": str(path),
         "bundle_dir": str(bundle_dir),
+        "inline_shell_refused": refused,
     }
 
 

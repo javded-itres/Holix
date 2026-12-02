@@ -35,6 +35,15 @@ class PromoteForegroundService(Exception):
         super().__init__(f"foreground service on ports {self.ports}")
 
 
+class ForegroundToBackground(Exception):
+    """The foreground wait ended; the process and its communicate task keep running."""
+
+    def __init__(self, process: asyncio.subprocess.Process, comm: asyncio.Task) -> None:
+        self.process = process
+        self.comm = comm
+        super().__init__("foreground timeout")
+
+
 def raw_ssh_redirect(command: str) -> str | None:
     """Point raw ssh/scp/sftp at ssh_exec instead of the local shell."""
     try:
@@ -268,6 +277,47 @@ async def _kill_process_tree(process: asyncio.subprocess.Process) -> None:
         pass
 
 
+async def _continue_in_background(
+    process: asyncio.subprocess.Process,
+    comm: asyncio.Task,
+    *,
+    command: str,
+    timeout: int,
+    profile: str,
+    conversation_id: str,
+    cwd: str | None,
+) -> str:
+    """Keep a timed-out foreground command as a same-chat background task.
+
+    The communicate task is already reading the pipes. Adopting it avoids a
+    second drain. When this chat already has eight running tasks, the process
+    is stopped and the caller gets the historical timeout error.
+    """
+    from core.runtime.agent_tasks import get_agent_task_registry, started_task_message
+
+    launched = await get_agent_task_registry().adopt_communicate(
+        process=process,
+        comm=comm,
+        command=command,
+        profile=profile,
+        conversation_id=conversation_id,
+        cwd=cwd,
+    )
+    if isinstance(launched, str):
+        if not comm.done():
+            comm.cancel()
+            try:
+                await comm
+            except (asyncio.CancelledError, Exception):
+                pass
+        await _kill_process_tree(process)
+        return f"Error: Command timed out after {timeout} seconds"
+    return (
+        f"{started_task_message(launched)} "
+        f"Foreground wait of {timeout}s ended; the command is still running."
+    )
+
+
 async def _communicate_with_cancel(
     process: asyncio.subprocess.Process,
     *,
@@ -296,6 +346,7 @@ async def _communicate_with_cancel(
     last_watch = started - watch_interval
     watch_command = (command or "").strip()
     allow_watch = bool(watch_command) and not is_long_oneshot_job(watch_command)
+    handoff = False
 
     try:
         while not comm.done():
@@ -309,8 +360,8 @@ async def _communicate_with_cancel(
             now = loop.time()
             remaining = deadline - now
             if remaining <= 0:
-                await _kill_process_tree(process)
-                raise TimeoutError()
+                handoff = True
+                raise ForegroundToBackground(process, comm)
 
             if (
                 allow_watch
@@ -338,7 +389,7 @@ async def _communicate_with_cancel(
                 continue
         return await comm
     finally:
-        if not comm.done():
+        if not handoff and not comm.done():
             comm.cancel()
             try:
                 await comm
@@ -462,7 +513,11 @@ class TerminalTool(BaseTool):
                 },
                 "timeout": {
                     "type": "integer",
-                    "description": "Timeout in seconds for a foreground command (default: 30). Ignored when background=true.",
+                    "description": (
+                        "Seconds to wait in the foreground (default: 30). "
+                        "When the command is still running, it continues as a "
+                        "background task and this tool returns. Ignored when background=true."
+                    ),
                     "default": 30,
                 },
                 "background": {
@@ -755,6 +810,16 @@ class TerminalTool(BaseTool):
                     command,
                     cwd=cwd,
                     ports=promo.ports,
+                )
+            except ForegroundToBackground as handoff:
+                return await _continue_in_background(
+                    handoff.process,
+                    handoff.comm,
+                    command=command,
+                    timeout=int(timeout or 30),
+                    profile=profile_name or "default",
+                    conversation_id=conversation_id or "default",
+                    cwd=cwd,
                 )
             except TimeoutError:
                 await _kill_process_tree(process)

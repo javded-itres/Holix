@@ -31,6 +31,22 @@ class PtyUnavailable(RuntimeError):
     """Host cannot keep a persistent PTY (Windows, disabled, or spawn failed)."""
 
 
+class PtyReadTimeout(TimeoutError):
+    """The command is still running. ``buf`` is the output read so far."""
+
+    def __init__(self, buf: bytes) -> None:
+        self.buf = buf
+        super().__init__("pty read timeout")
+
+
+class PtyBusy(RuntimeError):
+    """This shell is finishing a command that was handed to a background task."""
+
+    def __init__(self, task_id: str) -> None:
+        self.task_id = task_id
+        super().__init__(task_id)
+
+
 @dataclass
 class PtyResult:
     returncode: int
@@ -130,6 +146,11 @@ class PtyShell:
         # so a recycled fd number can never receive a stray PTY write.
         self._fd_lock = threading.Lock()
         self._closed = False
+        # Set while a foreground timeout is still reading this shell.
+        self.pending_task_id = ""
+        self._handoff_token = ""
+        self._handoff_buf = b""
+        self._handoff_command = ""
 
     @property
     def pid(self) -> int:
@@ -229,7 +250,7 @@ class PtyShell:
     async def _read_until(
         self,
         pattern: re.Pattern[bytes],
-        timeout: float,
+        timeout: float | None,
         initial: bytes | bytearray = b"",
     ) -> str:
         loop = asyncio.get_running_loop()
@@ -237,16 +258,15 @@ class PtyShell:
         if pattern.search(buf):
             self._drain(buf)
             return buf.decode("utf-8", errors="replace")
-        deadline = loop.time() + timeout
+        deadline = None if timeout is None else loop.time() + timeout
         while True:
             if self.proc.poll() is not None:
                 extra = self._read_chunk()
                 if extra:
                     buf.extend(extra)
                 break
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                raise TimeoutError
+            if deadline is not None and loop.time() >= deadline:
+                raise PtyReadTimeout(bytes(buf))
             chunk = await asyncio.to_thread(self._read_chunk)
             if chunk:
                 buf.extend(chunk)
@@ -261,12 +281,23 @@ class PtyShell:
         raise EOFError(buf.decode("utf-8", errors="replace"))
 
     async def run(self, command: str, *, timeout: float) -> PtyResult:
+        if self.pending_task_id:
+            raise PtyBusy(self.pending_task_id)
         async with self._io:
+            if self.pending_task_id:
+                raise PtyBusy(self.pending_task_id)
             token = secrets.token_hex(16)
             wrapped = _wrap_command(command, token)
             done_re = re.compile(rf"{re.escape(_DONE)} {re.escape(token)} (\d+)\|".encode())
             drained = await self._write(wrapped, timeout=timeout)
-            raw = await self._read_until(done_re, timeout, initial=drained)
+            try:
+                raw = await self._read_until(done_re, timeout, initial=drained)
+            except PtyReadTimeout as exc:
+                self._handoff_token = token
+                self._handoff_buf = bytes(exc.buf)
+                self._handoff_command = command
+                self.pending_task_id = "pending"
+                raise
             parsed = _parse_done(raw, token, fallback_cwd=self.cwd)
             self.cwd = parsed.cwd
             return parsed
@@ -367,6 +398,71 @@ def _spawn_shell(
     return shell
 
 
+async def _continue_pty_in_background(
+    shell: PtyShell,
+    *,
+    command: str,
+    timeout: float,
+    profile: str,
+    conversation_id: str,
+) -> str:
+    """Keep reading the same PTY until the command prints its done marker.
+
+    ``stop_agent_task`` cancels the reader and closes the shell. A full task
+    list closes the shell and reports the historical timeout.
+    """
+    from core.memory.tool_content import truncate_terminal_output
+    from core.runtime.agent_tasks import get_agent_task_registry, started_task_message
+    from core.runtime.terminal_result import format_process_result
+    from core.workspace import sanitize_paths_in_text
+
+    token = shell._handoff_token
+    initial = shell._handoff_buf
+    done_re = re.compile(rf"{re.escape(_DONE)} {re.escape(token)} (\d+)\|".encode())
+    bound = [""]
+
+    async def finish() -> str:
+        try:
+            async with shell._io:
+                raw = await shell._read_until(done_re, None, initial=initial)
+            parsed = _parse_done(raw, token, fallback_cwd=shell.cwd)
+            shell.cwd = parsed.cwd
+            output = truncate_terminal_output(sanitize_paths_in_text(parsed.output))
+            return format_process_result(
+                returncode=int(parsed.returncode or 0),
+                output=output,
+                error="",
+                command=command,
+            )
+        except asyncio.CancelledError:
+            close_pty(profile, conversation_id)
+            raise
+        except EOFError:
+            close_pty(profile, conversation_id)
+            return "Error: PTY shell exited unexpectedly"
+        finally:
+            if shell.pending_task_id == bound[0]:
+                shell.pending_task_id = ""
+
+    launched = await get_agent_task_registry().launch_async(
+        description=command[:120],
+        profile=profile,
+        conversation_id=conversation_id,
+        runner=finish,
+        command=command,
+    )
+    if isinstance(launched, str):
+        shell.pending_task_id = ""
+        close_pty(profile, conversation_id)
+        return f"Error: Command timed out after {int(timeout)} seconds (PTY reset)"
+    bound[0] = launched.task_id
+    shell.pending_task_id = launched.task_id
+    return (
+        f"{started_task_message(launched)} "
+        f"Foreground wait of {int(timeout)}s ended; the command is still running."
+    )
+
+
 async def _ensure_ready(shell: PtyShell, timeout: float = 5.0) -> None:
     try:
         await shell._read_until(re.compile(re.escape(_READY).encode()), timeout)
@@ -411,6 +507,19 @@ async def run_in_pty(
     command = with_pipefail(command)
     try:
         result = await shell.run(command, timeout=timeout)
+    except PtyBusy as busy:
+        return (
+            f"Error: a command is still running in this shell as {busy.task_id}. "
+            "Wait for it to finish or stop_agent_task."
+        )
+    except PtyReadTimeout:
+        return await _continue_pty_in_background(
+            shell,
+            command=command,
+            timeout=timeout,
+            profile=profile,
+            conversation_id=conversation_id,
+        )
     except TimeoutError:
         close_pty(profile, conversation_id)
         return f"Error: Command timed out after {int(timeout)} seconds (PTY reset)"

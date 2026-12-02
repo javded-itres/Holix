@@ -114,7 +114,11 @@ holix mcp install https://github.com/org/my-mcp-server
 holix mcp add my-custom   # manual stdio/SSE wizard
 holix mcp add docs --transport http --url https://example.com/mcp
 holix mcp add docs --transport http --url http://127.0.0.1:4000/mcp --header "Authorization: Bearer $TOKEN"
+holix mcp add docs --transport http --url https://example.com/mcp --oauth
+holix mcp login docs
 ```
+
+`--oauth` stores `oauth: true` on the server. `holix mcp login <name>` opens a browser, does the loopback PKCE dance, and writes a refresh token to `profiles/<profile>/data/mcp-oauth/<name>.json` (AES-256-GCM, mode `0600`). The next time the gateway starts the bridge it refreshes the access token if it expires within 60 seconds and passes `Authorization: Bearer …` in the child environment. The bearer is not placed on the command line. A server that has no discovery or registration endpoint should keep a static `--header`. A 401 during an already open connection waits until the next connect.
 
 After install, run `holix mcp test <name>` before relying on tools in chat.
 

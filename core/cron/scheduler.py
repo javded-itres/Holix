@@ -25,6 +25,16 @@ def _parse_utc_iso(value: str) -> datetime:
     return dt.astimezone(UTC)
 
 
+def _schedule_pr_watch() -> None:
+    """Poll bound pull requests without holding the cron tick on ``gh``."""
+    try:
+        from core.runtime.pr_watch import schedule_poll
+
+        schedule_poll()
+    except Exception:
+        logger.debug("pr watch schedule failed", exc_info=True)
+
+
 def _job_is_due(job, *, now: datetime) -> bool:
     if not job.enabled or not job.next_run_at:
         return False
@@ -65,6 +75,7 @@ class GlobalCronScheduler:
             await asyncio.sleep(self._tick_seconds)
 
     async def tick(self) -> None:
+        _schedule_pr_watch()
         now = datetime.now(UTC)
         for profile, jobs in self._index.iter_enabled_jobs():
             for job in jobs:
@@ -113,6 +124,7 @@ class CronScheduler:
             await asyncio.sleep(TICK_SECONDS)
 
     async def tick(self) -> None:
+        _schedule_pr_watch()
         now = datetime.now(UTC)
         for job in self._store.list_jobs(enabled_only=True):
             if active_runs.is_active(job.id):

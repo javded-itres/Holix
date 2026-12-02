@@ -36,6 +36,7 @@ class CronJob(BaseModel):
     last_result: str | None = None  # Truncated assistant output from the last run
     skills: list[str] = Field(default_factory=list)
     model_override: str | None = None
+    gate: str = ""  # shell command; empty stdout skips the agent
 
     def conversation_id(self) -> str:
         """Dedicated conversation for the full cron run log."""

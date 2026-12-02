@@ -64,7 +64,10 @@ holix gateway status
 /cron add каждый день в 10 утра :: Новости по теме X
 /cron add 0 9 * * 1-5 :: Подготовка к стендапу
 /cron add hourly :: Проверка здоровья gateway
+/cron add каждые 30 минут :: Сводка коммитов :: git status --short
 ```
+
+Третий сегмент после `::` — **команда-шлагбаум**. Holix выполняет её в workspace до агента. Пустой stdout, ненулевой код или таймаут (20 секунд) пропускают запуск: `last_status` становится `skipped`, уведомление в Telegram / MAX не отправляется. Если команда что-то напечатала и завершилась с кодом 0, этот stdout добавляется к промпту агента.
 
 ### CLI
 
@@ -115,7 +118,7 @@ holix cron remove <job-id>
 - Лог прогона пишется в `cron-<job-id>` (служебная сессия, **не** показывается в `/sessions` Telegram / MAX).
 - **Доставка:** Telegram — в **активную** сессию чата + сообщение бота; MAX — в активную MAX-сессию; Studio, когда он запущен, открывает **новую** сессию чата (`studio_cron_<job>_<время>`). Агент этот файл не пишет. TUI — саммари в привязанный `session_id`.
 - Агент получает контекст автоматического запуска и должен **завершить задачу и кратко отчитаться**.
-- Поля: `last_run_at`, `last_status` (`success` / `error` / `running`), `next_run_at`, `run_count`.
+- Поля: `last_run_at`, `last_status` (`success` / `error` / `running` / `skipped`), `next_run_at`, `run_count`. `skipped` — шлагбаум ничего не нашёл или завершился с ошибкой.
 - **Уведомления** в Telegram (`notify_chat_id`) или MAX (`notify_max_user_id` / `notify_max_chat_id`).
 
 ---

@@ -124,6 +124,9 @@ class AgentCommands:
             elif lower.startswith("/goal"):
                 await self._goal(h, cmd)
 
+            elif lower == "/pr" or lower.startswith("/pr "):
+                await self._pr(h, cmd)
+
             elif lower.startswith("/snapshot"):
                 await self._snapshot(h, cmd)
 
@@ -392,6 +395,58 @@ class AgentCommands:
             objective = cmd.split(maxsplit=1)[1]
         start_goal(profile, cid, objective)
         h.transcript_write(f"goal: {objective}")
+
+    async def _pr(self, h: Any, cmd: str) -> None:
+        from core.runtime.pr_watch import (
+            bind_watch,
+            parse_pr_ref,
+            unbind_watch,
+            watch_for_conversation,
+        )
+
+        profile, cid = self._profile_cid(h)
+        rest = cmd.split(maxsplit=1)[1].strip() if len(cmd.split()) > 1 else "status"
+        action = rest.split(maxsplit=1)[0].lower()
+        if action in {"status", ""}:
+            watch = watch_for_conversation(profile, cid)
+            h.transcript_write(str(watch.as_dict()) if watch else "no pull request watch")
+            return
+        if action == "unbind":
+            unbind_watch(profile, cid)
+            h.transcript_write("pull request watch removed")
+            return
+        if action == "bind":
+            ref = rest.split(maxsplit=1)[1] if len(rest.split(maxsplit=1)) > 1 else ""
+        else:
+            ref = rest
+        parsed = parse_pr_ref(ref)
+        if parsed is None or not parsed[0]:
+            h.transcript_write("[yellow]/pr bind owner/repo#N[/yellow]")
+            return
+        notify_chat_id = None
+        notify_max_user_id = None
+        notify_max_chat_id = None
+        sess = getattr(h, "_session", None)
+        if sess is not None and hasattr(sess, "user_id"):
+            notify_max_user_id = getattr(sess, "user_id", None)
+            notify_max_chat_id = getattr(sess, "reply_chat_id", None)
+        elif sess is not None and hasattr(sess, "chat_id"):
+            notify_chat_id = getattr(sess, "chat_id", None)
+        repo, number = parsed
+        watch = bind_watch(
+            profile,
+            cid,
+            repo=repo,
+            number=number,
+            workspace=self._workspace_of(h),
+            notify_chat_id=notify_chat_id,
+            notify_max_user_id=notify_max_user_id,
+            notify_max_chat_id=notify_max_chat_id,
+        )
+        where = "gateway" if watch.delivery == "gateway" else "this window, then the gateway"
+        h.transcript_write(
+            f"watching {watch.repo}#{watch.number} ({where}). Gateway must be running."
+        )
 
     async def _snapshot(self, h: Any, cmd: str) -> None:
         from core.runtime.file_snapshots import list_snapshots, redo, revert

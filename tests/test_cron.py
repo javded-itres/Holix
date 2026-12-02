@@ -69,10 +69,17 @@ def test_cron_store_roundtrip(tmp_path: Path, monkeypatch):
 def test_parse_add_arguments():
     from cli.shared.commands.cron_commands import parse_add_arguments
 
-    expr, task = parse_add_arguments("every hour :: ping")
+    expr, task, gate = parse_add_arguments("every hour :: ping")
     assert expr == "0 * * * *"
     assert task == "ping"
+    assert gate == ""
 
-    expr2, task2 = parse_add_arguments("0 9 * * * :: backup")
+    expr2, task2, gate2 = parse_add_arguments("0 9 * * * :: backup")
     assert expr2 == "0 9 * * *"
     assert task2 == "backup"
+    assert gate2 == ""
+
+    expr3, task3, gate3 = parse_add_arguments("every hour :: ping :: git status --short")
+    assert expr3 == "0 * * * *"
+    assert task3 == "ping"
+    assert gate3 == "git status --short"

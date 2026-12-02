@@ -45,6 +45,7 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset(
         "semantic_search",
         "session_goal",
         "session_worktree",
+        "session_pr",
         # Media tools are registered only when holix-media is configured.
         # They must be on the LLM list; tool_search does not surface them.
         "describe_media_model",

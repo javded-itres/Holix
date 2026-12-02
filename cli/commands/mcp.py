@@ -240,6 +240,11 @@ def mcp_add(
         help="Repeatable 'Name: value' header for http or sse",
     ),
     risk: str | None = typer.Option(None, "--risk", help="no, low, medium, or high"),
+    oauth: bool = typer.Option(
+        False,
+        "--oauth",
+        help="Refresh a stored OAuth token into Authorization when the server connects",
+    ),
     test: bool | None = typer.Option(
         None, "--test/--no-test", help="Connect and list tools before saving"
     ),
@@ -260,8 +265,9 @@ def mcp_add(
 
     profile, config, manager = _get_config_and_manager(ctx)
     servers = dict(getattr(config, "mcp_servers", {}) or {})
-    scripted = any(
-        value is not None for value in (transport, url, command, args, header, risk, test)
+    scripted = (
+        any(value is not None for value in (transport, url, command, args, header, risk, test))
+        or oauth
     )
 
     if not name:
@@ -290,6 +296,9 @@ def mcp_add(
     if transport not in {"stdio", "sse", "http"}:
         print_error("Transport must be stdio, sse, or http.")
         raise typer.Exit(1)
+    if oauth and transport != "http":
+        print_error("--oauth applies to --transport http.")
+        raise typer.Exit(1)
 
     data: dict[str, Any]
     if is_remote_http(transport) or transport == "http":
@@ -315,8 +324,10 @@ def mcp_add(
                 default="medium",
             )
         )
-        data = build_remote_http_config(url or "", headers, risk=chosen_risk)
+        data = build_remote_http_config(url or "", headers, risk=chosen_risk, oauth=oauth)
         print_info("HTTP MCP is started as stdio through npx mcp-remote (HTTP first, then SSE).")
+        if oauth:
+            print_info(f"After saving, run: holix mcp login {name}")
     elif transport == "stdio":
         cmd = command
         if not cmd:
@@ -379,6 +390,42 @@ def mcp_add(
     config.mcp_servers = servers  # type: ignore[attr-defined]
     manager.save_profile(profile, config)
     print_success(f"Saved MCP server '{name}' to profile {profile}")
+
+
+@app.command("login")
+def mcp_login(
+    ctx: typer.Context,
+    name: str = typer.Argument(..., help="HTTP MCP server saved with --oauth"),
+):
+    """Open a browser, store a refresh token, and reuse it on the next connect.
+
+    The access token is refreshed when the gateway starts the mcp-remote bridge.
+    A server that cannot be discovered tells you to pass a static --header instead.
+    """
+    from core.mcp.oauth_login import OAuthLoginError, login_interactive
+
+    profile, config, _manager = _get_config_and_manager(ctx)
+    servers = dict(getattr(config, "mcp_servers", {}) or {})
+    data = servers.get(name)
+    if not isinstance(data, dict):
+        print_error(f"No such server: {name}")
+        raise typer.Exit(1)
+    if not data.get("oauth"):
+        print_error(f"'{name}' is not an OAuth server. Add it again with --oauth.")
+        raise typer.Exit(1)
+    url = str(data.get("url") or "").strip()
+    if not url:
+        print_error(f"'{name}' has no url.")
+        raise typer.Exit(1)
+    print_info(f"Opening a browser to sign in to {url}")
+    try:
+        token = login_interactive(profile, name, url)
+    except OAuthLoginError as exc:
+        print_error(str(exc))
+        raise typer.Exit(1) from exc
+    print_success(f"Saved OAuth token for '{name}' in profile {profile}.")
+    if token.refresh_token:
+        print_info("The gateway refreshes this token the next time the server connects.")
 
 
 async def _test_mcp_server(name: str, data: dict) -> None:

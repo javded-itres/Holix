@@ -249,14 +249,22 @@ class SkillsManager:
             parts = content.split("---", 2)
             if len(parts) >= 3:
                 try:
-                    metadata = yaml.safe_load(parts[1])
+                    metadata = yaml.safe_load(parts[1]) or {}
                     markdown_content = parts[2].strip()
+                    from core.skills.shell_gate import gate_skill_markdown
+
+                    allow = bool(metadata.get("allow_inline_shell"))
+                    markdown_content, refused = gate_skill_markdown(
+                        markdown_content,
+                        allow=allow,
+                    )
 
                     # Empty YAML frontmatter yields None; **None is TypeError.
                     return {
-                        **(metadata or {}),
+                        **metadata,
                         "content": markdown_content,
                         "filepath": str(filepath),
+                        "inline_shell_refused": refused,
                     }
                 except yaml.YAMLError as e:
                     print(f"Error parsing YAML in {filepath}: {e}")
