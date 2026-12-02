@@ -746,6 +746,11 @@ Remember: You are a helpful, capable agent that learns and improves with each ta
         )
         if goal_block:
             blocks.append(goal_block)
+        from core.runtime.pr_watch import pr_prompt_block
+
+        pr_block = pr_prompt_block(profile_name or get_profile_name(), get_conversation_id())
+        if pr_block:
+            blocks.append(pr_block)
     except Exception:
         pass
     try:

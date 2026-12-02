@@ -170,6 +170,20 @@ In TUI, type `/` to see tab-completion; skill commands run the skill workflow fo
 
 ---
 
+## Pull request watch
+
+The gateway must be running. One watch per chat. A new bind replaces the previous one.
+
+| Command | Description |
+|---------|-------------|
+| `/pr bind owner/repo#N` | Watch that pull request. A GitHub pull URL works too |
+| `/pr` | Show the watch |
+| `/pr unbind` | Stop watching |
+
+The gateway asks `gh` about every 3 minutes. The first answer is a baseline and does not start a turn. A new failing check, or a new review comment, continues this chat: fix, push, and reply on that pull request. Green checks do not start a turn. The same set of failing checks does not start another turn. In Telegram or MAX the gateway runs the turn. In the TUI the open window takes it; if the window is closed for about 90 seconds, the gateway runs it.
+
+`session_pr` is the same action for the agent.
+
 ## Cron (scheduled tasks)
 
 Gateway must be running. Full guide: [CRON.md](CRON.md).

@@ -27,6 +27,7 @@ RESERVED_SLASH_NAMES: frozenset[str] = frozenset(
         "trace",
         "permission",
         "goal",
+        "pr",
         "snapshot",
         "worktree",
         "index",

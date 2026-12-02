@@ -61,6 +61,7 @@ class AgentBackgroundTask:
     # Set before the process is killed so the watcher does not report a failure.
     handoff_to_service: bool = False
     _process: asyncio.subprocess.Process | None = field(default=None, repr=False)
+    _comm: asyncio.Task | None = field(default=None, repr=False)
     _async_job: asyncio.Task[None] | None = field(default=None, repr=False)
     _notified: bool = False
     _last_progress_at: float = 0.0
@@ -479,6 +480,48 @@ class AgentTaskRegistry:
         task._async_job = asyncio.create_task(self._watch_async(task, runner))
         return task
 
+    async def adopt_communicate(
+        self,
+        *,
+        process: asyncio.subprocess.Process,
+        comm: asyncio.Task,
+        command: str,
+        profile: str,
+        conversation_id: str,
+        cwd: str | None,
+    ) -> AgentBackgroundTask | str:
+        """Attach a process whose stdout task is already running.
+
+        Used when a foreground ``run_terminal_command`` hits its wait limit.
+        The pipes stay with ``comm``; a second reader would see an empty stream.
+        """
+        prof = (profile or "default").strip() or "default"
+        conv = (conversation_id or "default").strip() or "default"
+        running = self.running_count(profile=prof, conversation_id=conv)
+        if running >= MAX_RUNNING_PER_CONVERSATION:
+            return (
+                f"Error: {running} background tasks are already running in this chat. "
+                "Wait for one to finish or stop_agent_task before starting another."
+            )
+        task = AgentBackgroundTask(
+            task_id=f"task_{uuid.uuid4().hex[:8]}",
+            description=_short_command(command)[:120],
+            command=command,
+            profile=prof,
+            conversation_id=conv,
+        )
+        task.pid = process.pid
+        task.cwd = cwd or ""
+        task._process = process
+        task._comm = comm
+        self._tasks[task.task_id] = task
+        self._trim(prof, conv)
+        self._announce_start(task)
+        task._async_job = asyncio.create_task(self._watch_adopted(task, process, comm))
+        if _should_watch_task_for_service(command):
+            asyncio.create_task(self._promote_if_service(task, process))
+        return task
+
     async def stop(self, task_id: str) -> str:
         task = self.get(task_id)
         if task is None:
@@ -489,6 +532,9 @@ class AgentTaskRegistry:
         process = task._process
         if process is not None:
             await _kill_process(process)
+        comm = task._comm
+        if comm is not None and not comm.done():
+            comm.cancel()
         job = task._async_job
         if job is not None and not job.done():
             job.cancel()
@@ -584,7 +630,60 @@ class AgentTaskRegistry:
         else:
             task.status = "failed"
         task._process = None
+        task._comm = None
         self._notify(task)
+
+    async def _watch_adopted(
+        self,
+        task: AgentBackgroundTask,
+        process: asyncio.subprocess.Process,
+        comm: asyncio.Task,
+    ) -> None:
+        """Finish a communicate() task that the foreground tool already started."""
+        try:
+            stdout, stderr = await comm
+            if task.handoff_to_service:
+                return
+            out = (stdout or b"").decode("utf-8", errors="replace")
+            err = (stderr or b"").decode("utf-8", errors="replace")
+            text = out
+            if err.strip():
+                text = f"{out}\n{err}".strip()
+            task.output = _clip_output(text)
+            if process.returncode is None:
+                await process.wait()
+            if task.handoff_to_service:
+                return
+            task.exit_code = int(process.returncode if process.returncode is not None else -1)
+            if task.stop_requested:
+                task.status = "killed"
+            elif task.exit_code == 0:
+                task.status = "completed"
+            else:
+                task.status = "failed"
+        except asyncio.CancelledError:
+            if task.handoff_to_service:
+                return
+            task.exit_code = -1
+            task.status = "killed"
+            if not (task.output or "").strip():
+                task.output = "stopped"
+            raise
+        except Exception as exc:
+            if task.handoff_to_service:
+                return
+            logger.warning("background task %s watcher failed: %s", task.task_id, exc)
+            task.exit_code = -1
+            task.status = "failed"
+            if not (task.output or "").strip():
+                task.output = str(exc)
+        finally:
+            if not task.handoff_to_service and task.finished_at is None:
+                task.finished_at = time.time()
+                task.output = _finalize_live_output(task.output)
+                task._process = None
+                task._comm = None
+                self._notify(task)
 
     async def _promote_if_service(
         self,

@@ -59,9 +59,7 @@ def format_jobs_message(profile: str = "default", *, html: bool = False) -> str:
                 f"next {(job.next_run_at or '—')[:19]}"
             )
         lines.append("")
-        lines.append(
-            "<i>/cron add schedule :: task · /cron enable|disable|remove id</i>"
-        )
+        lines.append("<i>/cron add schedule :: task · /cron enable|disable|remove id</i>")
         return "\n".join(lines)
 
     lines = ["[bold]Cron jobs[/bold] (gateway scheduler runs due jobs)"]
@@ -73,27 +71,33 @@ def format_jobs_message(profile: str = "default", *, html: bool = False) -> str:
     return "\n".join(lines)
 
 
-def parse_add_arguments(rest: str) -> tuple[str, str]:
-    """Parse schedule and task from add command tail."""
+def parse_add_arguments(rest: str) -> tuple[str, str, str]:
+    """Parse schedule, task, and optional gate from an add command tail.
+
+    A third ``::`` segment is the gate command. Empty stdout skips the agent.
+    """
     raw = (rest or "").strip()
     if not raw:
         raise ValueError("Usage: /cron add <schedule> :: <task>")
 
+    gate = ""
     if "::" in raw:
-        schedule, task = raw.split("::", 1)
-        schedule, task = schedule.strip(), task.strip()
-        if not schedule or not task:
+        parts = [part.strip() for part in raw.split("::")]
+        if len(parts) < 2 or not parts[0] or not parts[1]:
             raise ValueError("Both schedule and task are required around ::")
-        return parse_schedule_to_cron(schedule), task
+        schedule, task = parts[0], parts[1]
+        if len(parts) > 2:
+            gate = parts[2]
+        return parse_schedule_to_cron(schedule), task, gate
 
     m = _CRON_FIELDS.match(raw)
     if m and m.group(2):
-        return parse_schedule_to_cron(m.group(1)), m.group(2).strip()
+        return parse_schedule_to_cron(m.group(1)), m.group(2).strip(), ""
 
     raise ValueError(
-        "Usage: /cron add <schedule> :: <task>\n"
+        "Usage: /cron add <schedule> :: <task> [:: <gate command>]\n"
         "Example: /cron add every day at 9 :: Check disk usage\n"
-        "Or: /cron add 0 9 * * * :: Summarize logs"
+        "Or: /cron add 0 9 * * * :: Summarize logs :: git log -1 --oneline"
     )
 
 
@@ -134,8 +138,8 @@ async def run_cron_command(host: Any, command: str) -> None:
     if sub == "add":
         rest = cmd.split(maxsplit=2)[2] if len(cmd.split()) > 2 else ""
         try:
-            expr, task = parse_add_arguments(rest)
-            
+            expr, task, gate = parse_add_arguments(rest)
+
             notify_chat_id = None
             notify_max_user_id = None
             notify_max_chat_id = None
@@ -158,6 +162,7 @@ async def run_cron_command(host: Any, command: str) -> None:
                 notify_max_user_id=notify_max_user_id,
                 notify_max_chat_id=notify_max_chat_id,
                 session_id=str(session_id) if session_id else None,
+                gate=gate,
             )
 
             notify_hint = ""
@@ -166,15 +171,16 @@ async def run_cron_command(host: Any, command: str) -> None:
             elif notify_max_user_id or notify_max_chat_id:
                 target = notify_max_chat_id or notify_max_user_id
                 notify_hint = f"\n  📬 Уведомления MAX: {target}"
-            
+
             session_hint = ""
             if job.session_id:
                 session_hint = f"\n  session: [dim]{job.session_id}[/dim] (summaries here)"
+            gate_hint = f"\n  gate: [dim]{job.gate}[/dim]" if job.gate else ""
             host.transcript_write(
                 f"[green]Cron job added[/green] [cyan]{job.id}[/cyan]\n"
                 f"  {job.cron_expression} → {job.name}\n"
                 f"  next: {job.next_run_at or '—'}"
-                f"{session_hint}{notify_hint}"
+                f"{gate_hint}{session_hint}{notify_hint}"
             )
         except Exception as e:
             host.transcript_write(f"[red]{e}[/red]")

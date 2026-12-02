@@ -14,6 +14,19 @@ from core.mcp.uvx_compat import normalize_mcp_servers_uvx
 logger = logging.getLogger(__name__)
 
 
+def _mcp_profile() -> str:
+    """Profile that owns the OAuth token file for this connection."""
+    try:
+        from core.tools.execution_context import get_profile_name
+
+        scoped = (get_profile_name() or "").strip()
+        if scoped:
+            return scoped
+    except Exception:
+        pass
+    return (os.environ.get("HOLIX_PROFILE") or "default").strip() or "default"
+
+
 def open_mcp_errlog(server_name: str):
     """Append a stdio MCP server's stderr to a file, not the TUI terminal.
 
@@ -200,7 +213,7 @@ class MCPManager:
         try:
             from core.mcp.remote_bridge import bridge_http_to_stdio
 
-            cfg = bridge_http_to_stdio(cfg)
+            cfg = bridge_http_to_stdio(cfg, profile=_mcp_profile())
             if cfg.transport == "stdio":
                 if not cfg.command:
                     return

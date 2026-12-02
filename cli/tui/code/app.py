@@ -421,6 +421,7 @@ class HolixCodeApp(App):
 
     def sync_background_process_bar(self) -> None:
         """Top bar shows OS-alive background processes for this chat only."""
+        self._claim_pr_watch()
         from core.runtime.background_process import (
             get_background_process_registry,
             vanished_process_ids,
@@ -464,6 +465,23 @@ class HolixCodeApp(App):
         for process_id in labels:
             self._woken_process_ids.discard(process_id)
         self._refresh_status_bar()
+
+    def _claim_pr_watch(self) -> None:
+        """Continue this chat when a watched pull request needs a fix."""
+        try:
+            from core.runtime.pr_watch import claim_host_prompt
+
+            text = claim_host_prompt(self.profile, self.conversation_id)
+        except Exception:
+            return
+        if not text:
+            return
+        self.transcript_write(f"[yellow]{text.splitlines()[0]}[/yellow]")
+        if self._prompt_run_active or self._prompt_queue:
+            self._enqueue_prompt(text)
+            return
+        self._prompt_run_active = True
+        self.run_worker(self._send_message(text))
 
     def suppress_process_wake(self, process_id: str) -> None:
         pid = (process_id or "").strip()

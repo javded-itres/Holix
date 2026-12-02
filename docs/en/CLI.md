@@ -488,7 +488,7 @@ Built-in scheduler (runs inside gateway supervisor). Jobs stored per profile.
 | Subcommand | Description |
 |------------|-------------|
 | `list` | List jobs, next run, last status |
-| `add "<schedule> :: <task>"` | Add job (`--name` optional) |
+| `add "<schedule> :: <task> [:: <gate>]"` | Add job (`--name` optional). A gate command with empty stdout skips that run |
 | `enable <id>` / `disable <id>` | Toggle job |
 | `remove <id>` | Delete job |
 
@@ -589,7 +589,8 @@ Configure MCP servers in profile `mcp_servers` / `mcp_assignments`.
 | Subcommand | Description |
 |------------|-------------|
 | `list` | Configured servers |
-| `add [name]` | Manual stdio/SSE server wizard |
+| `add [name]` | Manual stdio/SSE/HTTP wizard. `--oauth` marks an HTTP server for token refresh |
+| `login <name>` | Browser login for a server saved with `--oauth` |
 | `remove [name]` | Remove server |
 | `test <name>` | Connect and list tools |
 | `assign` | Interactive assign to agents |

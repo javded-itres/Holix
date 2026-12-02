@@ -58,6 +58,7 @@ PLAN_MODE_BLOCKED: frozenset[str] = frozenset(
         "terminal",
         "delegate_to_subagent",
         "session_worktree",
+        "session_pr",
         "start_background_process",
         "stop_background_process",
         "restart_background_process",

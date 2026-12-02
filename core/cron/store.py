@@ -87,6 +87,7 @@ class CronStore:
         session_id: str | None = None,
         skills: list[str] | None = None,
         model_override: str | None = None,
+        gate: str = "",
     ) -> CronJob:
         task = (task or "").strip()
         if not task:
@@ -105,6 +106,7 @@ class CronStore:
             session_id=(session_id or "").strip() or None,
             skills=list(skills or []),
             model_override=(model_override or "").strip() or None,
+            gate=(gate or "").strip(),
         )
         self._touch_next_run(job)
         store.jobs.append(job)

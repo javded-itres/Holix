@@ -192,6 +192,19 @@ async def run_cron_job(job: CronJob, *, force: bool = False, trigger: str = "sch
         from dataclasses import replace
 
         config = ProfileManager().load_profile(job.profile)
+        gate_output = ""
+        if (job.gate or "").strip():
+            from core.cron.gate import evaluate_gate
+
+            workspace = str(getattr(config, "workspace_root", "") or "") or None
+            decision = await evaluate_gate(job.gate, cwd=workspace)
+            if decision.skip:
+                job.last_status = "skipped"
+                job.last_error = None
+                response_text = decision.reason
+                _append_run_log(job.profile, f"GATE {job.id}: {decision.reason}")
+                return
+            gate_output = decision.output
         runtime = resolve_runtime_config(config)
         if job.model_override:
             runtime = replace(runtime, model=job.model_override)
@@ -225,11 +238,12 @@ async def run_cron_job(job: CronJob, *, force: bool = False, trigger: str = "sch
             skills_hint = ""
             if job.skills:
                 skills_hint = f"\n\nPreferred skills: {', '.join(job.skills)}."
+            gate_hint = f"\n\nGate command output:\n{gate_output}" if gate_output else ""
             prompt = (
                 f"[Scheduled cron job: {job.name}]\n\n"
                 f"{job.task}\n\n"
                 "This is an automated background run. Complete the task and summarize results."
-                f"{skills_hint}"
+                f"{skills_hint}{gate_hint}"
             )
             if cancel_ev.is_set():
                 job.last_status = "cancelled"

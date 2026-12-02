@@ -58,8 +58,8 @@ def cron_add(
     """Add a cron job."""
     profile = _profile(ctx)
     try:
-        expr, task = parse_add_arguments(schedule_and_task)
-        job = CronStore(profile).add(task=task, cron_expression=expr, name=name)
+        expr, task, gate = parse_add_arguments(schedule_and_task)
+        job = CronStore(profile).add(task=task, cron_expression=expr, name=name, gate=gate)
         print_success(f"Added {job.id}: {job.cron_expression}")
         print_info(f"Next run: {job.next_run_at}")
     except Exception as e:

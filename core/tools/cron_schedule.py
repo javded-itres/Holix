@@ -73,6 +73,13 @@ class ScheduleCronTool(BaseTool):
                     "type": "string",
                     "description": "Short display name (optional)",
                 },
+                "gate": {
+                    "type": "string",
+                    "description": (
+                        "Optional shell command run before the agent. "
+                        "Empty stdout or a non-zero exit skips the run."
+                    ),
+                },
             },
             "required": ["schedule", "task"],
         }
@@ -82,6 +89,7 @@ class ScheduleCronTool(BaseTool):
         schedule: str,
         task: str,
         name: str = "",
+        gate: str = "",
         **_: Any,
     ) -> str:
         task = (task or "").strip()
@@ -109,6 +117,7 @@ class ScheduleCronTool(BaseTool):
             name=(name or "").strip() or task[:48],
             notify_chat_id=notify_chat_id,
             session_id=session_id if session_id else None,
+            gate=gate,
         )
         lines = [
             f"Cron job created: {job.id}",

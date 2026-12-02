@@ -348,10 +348,11 @@ holix gateway start --with-docs
 ```bash
 holix gateway start
 holix cron add "every day at 9 :: Проверить логи"
+holix cron add "every hour :: Сводка :: git status --short"
 holix cron list
 ```
 
-TUI/Telegram/MAX: `/cron`, `/cron add …`, `/cron bind <id>`.
+Третий сегмент после `::` — команда-шлагбаум: пустой stdout пропускает запуск. TUI/Telegram/MAX: `/cron`, `/cron add …`, `/cron bind <id>`. `/pr bind owner/repo#N` следит за одним pull request (нужен gateway).
 **Автосоздание (0.1.16+):** повторяющиеся запросы на RU/EN в чате создают задачи без `/cron add` — см. [CRON.md](CRON.md).
 Лог запусков: `profiles/<p>/data/cron/runs.log` · навык: `holix-cron`.
 
@@ -405,7 +406,8 @@ Extra `Holix[lsp]` — Pyright для Python. `holix doctor` тоже показ
 | Подкоманда | Описание |
 |------------|----------|
 | `list` | Серверы |
-| `add` / `remove` | Добавить / удалить |
+| `add` / `remove` | Добавить / удалить. `--oauth` для HTTP с обновлением токена |
+| `login <имя>` | Вход в браузере для сервера с `--oauth` |
 | `test` | Проверка |
 | `assign` / `setup` | Назначение агентам |
 | `list-popular` / `install` | Быстрая установка |

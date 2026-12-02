@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **Pull request watch** — `/pr bind owner/repo#N` and `session_pr` remember one PR for the current chat. The gateway polls about every 3 minutes. A new failing check or a new review comment continues that chat: fix, push, and reply on the same PR. The first poll only records a baseline. Green checks and an unchanged red set do not start a turn. A Telegram or MAX chat runs in the gateway. A TUI chat claims the turn while the window is open; after about 90 seconds the gateway runs it. The gateway must be running.
+- **Cron gate** — `/cron add <schedule> :: <task> :: <command>` and `schedule_cron(gate=...)` run one command before the agent. Empty stdout, a non-zero exit, or a 20 second timeout skips the run (`last_status=skipped`) and does not send a chat notification. Non-empty stdout is added to the cron prompt.
+- **Shell timeout handoff** — when `run_terminal_command` is still running at its foreground timeout, the command continues as a `task_…` in the same chat. This includes the persistent PTY shell. Steer and Stop still end the command. A chat that already has eight background tasks gets the previous timeout error and the process is stopped.
+- **Skill inline shell** — `` !`command` `` in a skill body is replaced with `[inline shell refused]` before the model sees the skill. The command is not run. `allow_inline_shell: true` in the skill frontmatter keeps the text.
+- **Shorter context summary** — compression tries one shorter summary when the first summary is too long or the call fails, then falls back to an extract. Lines that only say “Continue the session goal” are left out of the stored summary.
+- **MCP OAuth** — `holix mcp add --transport http --oauth` and `holix mcp login <name>` store a refresh token under the profile. The gateway refreshes it when `mcp-remote` starts and passes `Authorization` through the environment. A server without dynamic registration should keep using `--header`.
+
 ## 1.1.22 — 2026-11-04
 
 ### Fixed

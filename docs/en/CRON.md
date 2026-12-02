@@ -63,7 +63,10 @@ Examples:
 /cron add every 30 minutes :: Check disk space and alert if >90%
 /cron add 0 9 * * 1-5 :: Morning standup prep from open issues
 /cron add hourly :: Quick health check of gateway
+/cron add every 30 minutes :: Summarize new commits :: git status --short
 ```
+
+A third `::` segment is a **gate command**. Holix runs it in the workspace before the agent. Empty stdout, a non-zero exit, or a timeout (20 seconds) skips that run: `last_status` is `skipped`, and Telegram / MAX are not notified. When the command prints something and exits 0, that stdout is added to the agent prompt.
 
 ### CLI
 
@@ -114,7 +117,7 @@ Text after `::` is the **agent prompt** for each run. Be specific: what to check
 - The agent run is logged under `cron-<job-id>` (internal). That id is **not** listed in Telegram / MAX `/sessions`.
 - **Delivery:** Telegram → active `tg_<profile>_<chat>` session + bot message in that chat. MAX → active `max_…` session + MAX message. Studio, when it is running, opens a **new** Studio chat session (`studio_cron_<job>_<time>`). The agent does not write that file. TUI keeps summaries on the bound `session_id`.
 - The runner prepends context that this is an **automated** run; the model should complete the task and **summarize** results.
-- Status fields: `last_run_at`, `last_status` (`success` / `error` / `running`), `next_run_at`, `run_count`.
+- Status fields: `last_run_at`, `last_status` (`success` / `error` / `running` / `skipped`), `next_run_at`, `run_count`. A skipped run is a gate that found nothing or failed.
 - Optional **notify** targets (`notify_chat_id` for Telegram, `notify_max_user_id` / `notify_max_chat_id` for MAX) receive run summaries.
 
 ---
