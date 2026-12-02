@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import stat
 
 import pytest
@@ -48,7 +49,8 @@ def test_refresh_and_bridge_keep_the_bearer_out_of_argv() -> None:
     updated = refresh_token(load_token("default", "docs"), post=post)  # type: ignore[arg-type]
     save_token("default", "docs", updated)
     path = token_path("default", "docs")
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert fresh_authorization("default", "docs") == "Bearer new-access"
 
     cfg = MCPServerConfig.from_dict(
