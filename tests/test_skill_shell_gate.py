@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from core.hub.normalize import parse_skill_file
 from core.skills.manager import SkillsManager
 from core.skills.shell_gate import gate_skill_markdown
 
@@ -44,3 +45,12 @@ def test_load_skill_file_redacts_unless_opted_in(tmp_path: Path) -> None:
     assert opened is not None
     assert opened["inline_shell_refused"] == 0
     assert "echo ok" in opened["content"]
+
+    parsed = parse_skill_file(skill)
+    assert parsed is not None
+    assert parsed["inline_shell_refused"] == 1
+    assert "echo secret" not in parsed["content"]
+    opted = parse_skill_file(allowed)
+    assert opted is not None
+    assert opted["inline_shell_refused"] == 0
+    assert "echo ok" in opted["content"]

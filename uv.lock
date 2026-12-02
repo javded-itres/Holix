@@ -1059,7 +1059,7 @@ wheels = [
 
 [[package]]
 name = "holix"
-version = "1.1.22"
+version = "1.1.23"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },

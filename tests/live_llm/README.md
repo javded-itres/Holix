@@ -63,6 +63,8 @@ Session starts with a **probe** (`PONG`). If unreachable → skip (or fail when 
 | Coding-agent tools | 60–68 | `tool_search`, `apply_patch`, `ask_user`, `plan_mode`, `job_monitor`, `subagent_control`, `session_search`, `notebook_edit`, `lsp` |
 | Lazy tools | 69–71 | core-only schema; `tool_search` enable_matches then `session_search` / `notebook_edit` |
 | Background tasks | 72 | `run_terminal_command` `background=true`; same agent reports the output |
+| Session goal | 73 | `semantic_search`, `session_goal`, workspace write |
+| New runtime | 74–79 | foreground timeout handoff, skill inline-shell redaction, cron gate skip, PR watch baseline then failure, compression without the goal reminder, MCP OAuth refresh off argv |
 | System One | `test_decision_live.py` | nimble/jev probe, noul, choice, score, skill, shell. Run `./scripts/test_live_decision.sh`. Skipped unless `HOLIX_DECISION_LIVE=1` |
 
 ## Notes

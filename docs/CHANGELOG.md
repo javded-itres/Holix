@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.1.23 — 2026-12-02
+
 ### Added
 
 - **Pull request watch** — `/pr bind owner/repo#N` and `session_pr` remember one PR for the current chat. The gateway polls about every 3 minutes. A new failing check or a new review comment continues that chat: fix, push, and reply on the same PR. The first poll only records a baseline. Green checks and an unchanged red set do not start a turn. A Telegram or MAX chat runs in the gateway. A TUI chat claims the turn while the window is open; after about 90 seconds the gateway runs it. The gateway must be running.
@@ -10,6 +12,14 @@
 - **Skill inline shell** — `` !`command` `` in a skill body is replaced with `[inline shell refused]` before the model sees the skill. The command is not run. `allow_inline_shell: true` in the skill frontmatter keeps the text.
 - **Shorter context summary** — compression tries one shorter summary when the first summary is too long or the call fails, then falls back to an extract. Lines that only say “Continue the session goal” are left out of the stored summary.
 - **MCP OAuth** — `holix mcp add --transport http --oauth` and `holix mcp login <name>` store a refresh token under the profile. The gateway refreshes it when `mcp-remote` starts and passes `Authorization` through the environment. A server without dynamic registration should keep using `--header`.
+
+### Fixed
+
+- **Skill inline shell** — the usual skill parser now redacts `` !`command` `` as well. `skill_view` no longer shows the command.
+
+### Tests
+
+- Live scenarios `live_74`–`live_79` cover the timeout handoff, skill redaction, cron gate, pull-request watch, context compression, and MCP OAuth refresh.
 
 ## 1.1.22 — 2026-11-04
 
