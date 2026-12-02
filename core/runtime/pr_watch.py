@@ -25,8 +25,8 @@ _FAIL = {"FAILURE", "CANCELLED", "TIMED_OUT", "STARTUP_FAILURE", "ERROR", "FAILE
 _OK = {"SUCCESS", "NEUTRAL", "SKIPPED", "COMPLETED"}
 _REF = re.compile(
     r"(?:https?://github\.com/)?"
-    r"(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)"
-    r"(?:/pull/|#)(?P<num>\d+)"
+    r"(?P<repo>[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})"
+    r"(?:/pull/|#)(?P<num>\d{1,10})"
 )
 _NUM = re.compile(r"^(?:#)?(?P<num>\d+)$")
 _lock = asyncio.Lock()
