@@ -71,6 +71,7 @@ Supervisor также запускает **cron**, **Telegram** и **MAX** (ес
 | Hermes | `GET /v1/models`, `/v1/capabilities`, `/v1/runs`, `/api/sessions`, `/api/jobs` |
 | Management | `GET/POST /api/holix/profiles`, `…/models`, `…/telegram`, `…/max`, `…/reload` |
 | Admin | `POST /admin/api-keys`, `GET /admin/metrics`, `GET /metrics` (Prometheus) |
+| Каналы | `GET/POST /v1/channels/<name>…` — см. [CHANNELS.md](CHANNELS.md) |
 
 ## Ключи gateway API
 
@@ -138,6 +139,12 @@ SPA документации на companion-порту (по умолчанию 
 | `http://127.0.0.1:8000/docs` | **Swagger UI** на порту gateway — живые запросы |
 
 Сначала соберите контент: `holix docs build`. Виджет docs-chat использует **отдельный** токен (`HOLIX_DOCS_CHAT_TOKEN`) — не ключ gateway `hx_`. См. [DEPLOYMENT.md](DEPLOYMENT.md).
+
+## Каналы чата
+
+Пакет канала вешает свои маршруты на этот gateway. Telegram и MAX не меняются. Маршрут зависит от транспорта пакета: `POST /v1/channels/<name>`, `POST /v1/channels/<name>/stream` или WebSocket `/v1/channels/<name>/ws`. `GET /v1/channels/<name>/commands` отдаёт общее меню слэш-команд. gRPC слушает `grpc_bind`, не HTTP-порт gateway.
+
+Эти маршруты не используют ключ gateway `hx_`. Если пакет задал `shared_secret_env`, клиент шлёт `X-Holix-Channel-Token`. Пустой секрет оставляет маршрут открытым, поэтому на публичном gateway переменную задают. См. [CHANNELS.md](CHANNELS.md).
 
 ## Метрики
 

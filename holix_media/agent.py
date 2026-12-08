@@ -157,12 +157,12 @@ class MediaAgentExtension(AgentExtensionBase):
             "(edit, combine, restyle, «оживи», make a video). Pass those disk paths "
             "in `references` (from «Вложения» / previous turns). Do not ask to re-upload.\n"
             + (
-                "In Telegram or MAX the file is sent when auto_send is on; otherwise call "
+                "In a connected chat the file is sent when auto_send is on; otherwise call "
                 "`send_chat_files`. Do not claim the user received the file unless that "
                 "tool returned `Sent N file(s)`.\n"
                 if messenger
-                else "This run is not Telegram or MAX. Do not try to send the file to a "
-                "messenger. The Open link is written into the TUI transcript when the "
+                else "This run has no connected chat channel. Do not try to send the file "
+                "to a messenger. The Open link is written into the TUI transcript when the "
                 "file is saved.\n"
             )
             + "Hard rule: never assemble video yourself (no ffmpeg, moviepy, "

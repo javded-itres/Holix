@@ -1,6 +1,6 @@
 # Holix Gateway API — Complete Reference
 
-> **On this documentation site:** `/docs/gateway-api` (same content as this page).  
+> **On this documentation site:** `/docs/gateway-api` (same content as this page).
 > **Live OpenAPI (try requests):** `http://127.0.0.1:8000/docs` on the gateway port — not the docs site port.
 
 Holix runs a **single multi-profile HTTP gateway** with four public surfaces:
@@ -48,9 +48,10 @@ Operational guide (start/stop, ports, logs): [GATEWAY.md](GATEWAY.md).
 15. [Management: config & env](#management-config--env)
 16. [Management: global settings](#management-global-settings)
 17. [Management: Telegram](#management-telegram)
-18. [Docs-site chat API](#docs-site-chat-api)
-19. [Multi-profile architecture](#multi-profile-architecture)
-20. [Security notes](#security-notes)
+18. [Chat channels](#chat-channels)
+19. [Docs-site chat API](#docs-site-chat-api)
+20. [Multi-profile architecture](#multi-profile-architecture)
+21. [Security notes](#security-notes)
 
 ---
 
@@ -934,6 +935,36 @@ Remove mapping.
 ### `POST …/sync-menu`
 
 Push bot command menu to Telegram API.
+
+---
+
+## Chat channels
+
+Prefix `/v1/channels/<name>`. A package registered with entry point `holix.channels` or host method `register_channels` mounts one transport. Telegram and MAX are not these routes. Full contract: [CHANNELS.md](CHANNELS.md).
+
+These routes do not use the gateway `hx_` key. When the package sets `shared_secret_env`, send header `X-Holix-Channel-Token` with that value. An empty secret accepts the call. A gateway on the public internet sets the variable. A wrong token is HTTP 401. A WebSocket with a wrong token closes with code 4401.
+
+The body is JSON: `peer_id`, `text` (or `message`), optional `user_id` and `metadata`. The reply is `{"text","files"}`.
+
+### `GET /v1/channels/<name>/commands`
+
+Shared slash menu: `{"channel","transport","commands":[{"command","description"}]}`. Mounted for HTTP, SSE, and WebSocket. Not mounted for gRPC.
+
+### `POST /v1/channels/<name>`
+
+HTTP transport only. Returns the reply JSON.
+
+### `POST /v1/channels/<name>/stream`
+
+SSE transport only. `text/event-stream`: one `data:` line `{"type":"content","text","files"}`, then `data: {"type":"done"}`.
+
+### WebSocket `/v1/channels/<name>/ws`
+
+WebSocket transport only. Each text frame is the same JSON body. Each reply is the same JSON object. Invalid JSON gets `{"text":"invalid json","files":[]}`.
+
+### gRPC
+
+Not on this HTTP port. Service `holix.channels.v1.Channel`, method `Post`, raw JSON bytes in and out. The package sets `grpc_bind` (for example `127.0.0.1:50061`). The Holix environment needs `grpcio`.
 
 ---
 

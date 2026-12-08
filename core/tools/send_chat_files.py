@@ -1,4 +1,4 @@
-"""Send generated files back to the user in the active chat (Telegram or MAX)."""
+"""Send generated files back to the user in the active chat channel."""
 
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ from core.tools.execution_context import get_chat_delivery_bridge
 
 
 class SendChatFilesTool(BaseTool):
-    """Deliver local files to the user in Telegram or MAX chat."""
+    """Deliver local files to the user in the connected chat channel."""
 
     def __init__(self) -> None:
         super().__init__()
         self.name = "send_chat_files"
         self.description = (
-            "Send files to the user as Telegram/MAX attachments (not chat text). "
+            "Send files to the user in the connected chat (Telegram, MAX, or a channel extension). "
             "Required when the user asks to «пришли файл», «отправь md», or says "
             "they cannot see the file. read_file / cat / dumping contents in the "
             "assistant message is not delivery. Use after creating documents, images, "
@@ -51,7 +51,8 @@ class SendChatFilesTool(BaseTool):
         bridge = get_chat_delivery_bridge()
         if bridge is None:
             return (
-                "Error: send_chat_files is only available in Telegram or MAX chat. "
+                "Error: send_chat_files is only available in a connected chat "
+                "(Telegram, MAX, or a channel extension). "
                 "The file is already saved. Do not generate it again. "
                 "Tell the user the file path. In TUI the Open link is shown when the task finishes."
             )

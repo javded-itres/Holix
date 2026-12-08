@@ -45,7 +45,7 @@
 
 ### Интеграции и API
 
-- [TELEGRAM.md](TELEGRAM.md) · [MAX.md](MAX.md)
+- [TELEGRAM.md](TELEGRAM.md) · [MAX.md](MAX.md) · [CHANNELS.md](CHANNELS.md) — Slack, Discord и другие сети отдельными пакетами
 - [GATEWAY.md](GATEWAY.md) · [GATEWAY_API.md](GATEWAY_API.md)
 - [Holix Studio CE](https://github.com/javded-itres/holix-studio-ce) — одноместная IDE на своей машине (витрина + установщик Holix)
 - [Holix Studio Cloud](https://holix-studio.ru) — команды и облачная Studio

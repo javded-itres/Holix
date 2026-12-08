@@ -20,6 +20,7 @@ class CompanionState:
     profile: str
     telegram_task: asyncio.Task[Any] | None = None
     max_task: asyncio.Task[Any] | None = None
+    channels_task: asyncio.Task[Any] | None = None
 
 
 class CompanionManager:
@@ -40,8 +41,9 @@ class CompanionManager:
             "telegram_running": bool(
                 state and state.telegram_task and not state.telegram_task.done()
             ),
-            "max_polling_running": bool(
-                state and state.max_task and not state.max_task.done()
+            "max_polling_running": bool(state and state.max_task and not state.max_task.done()),
+            "channels_running": bool(
+                state and state.channels_task and not state.channels_task.done()
             ),
         }
 
@@ -130,13 +132,42 @@ class CompanionManager:
             pass
         state.max_task = None
 
+    async def start_channels(self, profile: str) -> None:
+        await self.stop_channels(profile)
+        runner = companion_hooks.start_channels
+        if runner is None:
+            logger.debug("Channel companion hook not registered; skip %s", profile)
+            return
+        state = self._states.setdefault(profile, CompanionState(profile=profile))
+
+        async def _run() -> None:
+            await runner(profile)
+
+        state.channels_task = asyncio.create_task(
+            _run(),
+            name=f"holix-channels-{profile}",
+        )
+
+    async def stop_channels(self, profile: str) -> None:
+        state = self._states.get(profile)
+        if state is None or state.channels_task is None:
+            return
+        state.channels_task.cancel()
+        try:
+            await state.channels_task
+        except asyncio.CancelledError:
+            pass
+        state.channels_task = None
+
     async def reload(self, profile: str) -> dict[str, Any]:
         await self.stop_cron(profile)
         await self.stop_telegram(profile)
         await self.stop_max(profile)
+        await self.stop_channels(profile)
         await self.start_cron(profile)
         await self.start_telegram(profile)
         await self.start_max(profile)
+        await self.start_channels(profile)
         return self.status(profile)
 
     async def shutdown_all(self) -> None:
@@ -144,3 +175,4 @@ class CompanionManager:
         for profile in list(self._states):
             await self.stop_telegram(profile)
             await self.stop_max(profile)
+            await self.stop_channels(profile)

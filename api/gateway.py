@@ -93,6 +93,7 @@ async def lifespan(app: FastAPI):
             await gw.companions.start_cron(gw.host_profile)
             await gw.companions.start_telegram(gw.host_profile)
             await gw.companions.start_max(gw.host_profile)
+        await gw.companions.start_channels(gw.host_profile)
 
     asyncio.create_task(_warm_gateway(), name="holix-gateway-warm")
 
@@ -157,6 +158,11 @@ app.include_router(docs_chat_router)
 from core.extensions.registry import mount_gateway_extensions  # noqa: E402
 
 mount_gateway_extensions(app)
+
+from cli.channels.service import mount_profile_channels  # noqa: E402
+
+_channel_profile = (os.getenv("HOLIX_PROFILE") or "default").strip() or "default"
+mount_profile_channels(app, _channel_profile)
 
 
 @app.get("/")

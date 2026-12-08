@@ -1,6 +1,6 @@
 # Расширения Holix
 
-> **SDK API:** `holix_sdk.__api_version__ == 1`  
+> **SDK API:** `holix_sdk.__api_version__ == 1`
 > Расширения — основной способ добавлять tools, slash-команды, HTTP API, UI и плагины мессенджеров **без форка ядра**.
 
 На этой странице: архитектура, типы расширений, permissions, установка, пошаговое создание с **рабочими примерами**, drop-in, sidecar, Telegram/MAX, middleware, CLI и чеклист релиза.
@@ -52,11 +52,12 @@
 | **Drop-in** | папка `~/.holix/profiles/<p>/extensions/<name>/` | То же без `pip install`; удалили папку — выгрузилось |
 | **Telegram plugin** | `holix.telegram.extensions` **или** host `register_telegram` | Команды бота, handlers, message gate, access check |
 | **MAX plugin** | `holix.max.extensions` **или** host `register_max` | Аналогично для MAX |
+| **Канал чата** | `holix.channels` **или** host `register_channels` | Slack, Discord или другая сеть. Общие слэш-команды и инструменты агента. См. [CHANNELS.md](CHANNELS.md). |
 | **Внешнее приложение** | Bearer API key | Мобильные/web/SaaS через gateway |
 
-В ядре: host-расширения `telegram`, `max`.  
-Эталон agent: `packages/holix-extension-demo` в репозитории Holix.  
-Эталон host UI: [holix-studio](https://github.com/javded-itres/holix-studio).  
+В ядре: host-расширения `telegram`, `max`.
+Эталон agent: `packages/holix-extension-demo` в репозитории Holix.
+Эталон host UI: [holix-studio](https://github.com/javded-itres/holix-studio).
 Эталон биллинга: `holix-telegram-billing`, `holix-max-billing`, `holix-billing-console`.
 
 ---
@@ -467,7 +468,7 @@ class BillingConsoleExt(ExtensionBase):
         }
 ```
 
-Supervisor пишет sidecars в `state.json` gateway и гасит процессы при stop.  
+Supervisor пишет sidecars в `state.json` gateway и гасит процессы при stop.
 Пример в проде: **holix-billing-console** (`http://127.0.0.1:8091`).
 
 ---
@@ -526,7 +527,7 @@ HOLIX_BILLING_YOOKASSA_SECRET_KEY=...
 HOLIX_BILLING_PUBLIC_BASE_URL=https://messengers.example.com
 ```
 
-Когда billing **включён**, пользователи onboarding-ятся автоматически (free-квота) — **без** очереди одобрения админа.  
+Когда billing **включён**, пользователи onboarding-ятся автоматически (free-квота) — **без** очереди одобрения админа.
 Команды: `/tariffs`, `/pay`, `/topup`, `/subscription`, `/promo`.
 
 Референс: репозиторий **holix-telegram-billing**.
@@ -549,7 +550,7 @@ HOLIX_BILLING_PUBLIC_BASE_URL=https://messengers.example.com
 max_billing = "holix_max_billing.extension:get_extension"
 ```
 
-Env: `HOLIX_MAX_BILLING_*` (fallback на `HOLIX_BILLING_YOOKASSA_*` / планы).  
+Env: `HOLIX_MAX_BILLING_*` (fallback на `HOLIX_BILLING_YOOKASSA_*` / планы).
 Нативной оплаты Stars в MAX нет — обычно **ЮKassa** (redirect + webhook).
 
 Референс: **holix-max-billing**.
@@ -681,7 +682,7 @@ def get_extension():
 | studio | `/studio` | `HOLIX_STUDIO_ENABLED=1` |
 | ваше | любой, напр. `/api/holix/hello` | ваш `include_router` |
 
-Живая схема: `GET /openapi.json`, UI: `GET /docs`.  
+Живая схема: `GET /openapi.json`, UI: `GET /docs`.
 Полный список: [GATEWAY_API.md](GATEWAY_API.md).
 
 ---

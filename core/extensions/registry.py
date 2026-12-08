@@ -44,7 +44,13 @@ def _looks_like_host_extension(ext: Any) -> bool:
     # Custom packages may not inherit holix_sdk.ExtensionBase
     return any(
         callable(getattr(ext, name, None))
-        for name in ("register_cli", "mount_gateway", "register_telegram", "on_startup")
+        for name in (
+            "register_cli",
+            "mount_gateway",
+            "register_telegram",
+            "register_channels",
+            "on_startup",
+        )
     )
 
 
@@ -241,8 +247,13 @@ def list_all_entrypoint_rows() -> list[dict[str, Any]]:
                 entry_point=f"{AGENT_ENTRYPOINT_GROUP}:{ep.name}",
             )
         except Exception as exc:
-            _upsert(ep.name, kind="agent", status="fail", error=str(exc)[:80],
-                    entry_point=f"{AGENT_ENTRYPOINT_GROUP}:{ep.name}")
+            _upsert(
+                ep.name,
+                kind="agent",
+                status="fail",
+                error=str(exc)[:80],
+                entry_point=f"{AGENT_ENTRYPOINT_GROUP}:{ep.name}",
+            )
 
     # Telegram-only entry points (skip if already listed via host)
     for ep in sorted(_entry_points_for_group(TELEGRAM_ENTRYPOINT_GROUP), key=lambda e: e.name):
@@ -262,8 +273,13 @@ def list_all_entrypoint_rows() -> list[dict[str, Any]]:
                 entry_point=f"{TELEGRAM_ENTRYPOINT_GROUP}:{ep.name}",
             )
         except Exception as exc:
-            _upsert(ep.name, kind="telegram", status="fail", error=str(exc)[:80],
-                    entry_point=f"{TELEGRAM_ENTRYPOINT_GROUP}:{ep.name}")
+            _upsert(
+                ep.name,
+                kind="telegram",
+                status="fail",
+                error=str(exc)[:80],
+                entry_point=f"{TELEGRAM_ENTRYPOINT_GROUP}:{ep.name}",
+            )
 
     # Local agent folders not yet listed
     try:

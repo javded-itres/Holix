@@ -56,7 +56,8 @@ Product docs: [EXECUTION_MODES.md](EXECUTION_MODES.md), [SUBAGENTS.md](SUBAGENTS
 | Gateway supervisor | `cli/services/supervisor.py` | Background `gateway start` |
 | Doctor | `cli/doctor/` | Diagnostics |
 | TUI | `cli/tui/code/` | Textual UI |
-| Shared slash | `cli/shared/commands/` | TUI + Telegram `/` commands |
+| Shared slash | `cli/shared/commands/` | TUI, Telegram, MAX, and channel packages |
+| Chat channels | `core/channels/`, `cli/channels/` | HTTP, SSE, WebSocket, gRPC packages. Core does not import the host |
 
 ## Configuration
 
@@ -92,6 +93,8 @@ Tools: `save_agent_soul`, `save_user_profile` in `core/tools/profile_identity.py
 | One-shot | `holix run` |
 | HTTP | `holix gateway start` → FastAPI |
 | Telegram | `holix telegram run` or gateway companion |
+| MAX | gateway companion |
+| Chat channel | package entry point `holix.channels`; routes on the gateway |
 
 ## Target layering (refactor in progress)
 
@@ -119,14 +122,16 @@ cli / api / integrations  →  core
    `FromDishka[...]`. Lifespan calls `api.state.bind_from_container(container)`
    so non-request code and tests can use the same instances through `api.state`.
 
-Outer behavior (Telegram/MAX companions, cron notify, profile-delete messages)
-is registered via ``core.plugins`` hooks from ``integrations.bootstrap`` — core
-never imports `cli` / `api` / `integrations` (enforced by tests).
+Outer behavior (Telegram/MAX companions, cron notify, profile-delete messages,
+and channel companions) is registered via ``core.plugins`` hooks from
+``integrations.bootstrap`` — core never imports `cli` / `api` / `integrations`
+(enforced by tests). The channel contract stays in `core.channels`. The host
+that runs slash commands stays in `cli.channels`.
 
 ## See also
 
 - [EXECUTION_MODES.md](EXECUTION_MODES.md) — modes, Reflexion, step budget
 - [SUBAGENTS.md](SUBAGENTS.md) — workers and supervisor
 - [CLI.md](CLI.md)
-- [GATEWAY.md](GATEWAY.md)
+- [GATEWAY.md](GATEWAY.md) · [CHANNELS.md](CHANNELS.md)
 - [SECURITY.md](SECURITY.md)

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Chat channels** — a package can connect Slack, Discord, or another network without editing Holix core. Entry point `holix.channels` or host method `register_channels`. Built-in transports are HTTP, SSE, WebSocket, and gRPC (`grpcio` when the channel opens a port). Slash commands and agent tools, including `send_chat_files`, are the shared host ones. Reference package: `packages/holix-channel-demo`. See `docs/en/CHANNELS.md` and `docs/ru/CHANNELS.md`.
+
 ## 1.1.23 — 2026-12-02
 
 ### Added

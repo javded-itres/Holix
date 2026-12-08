@@ -131,6 +131,12 @@ Serves the built docs SPA on a companion port (default `8080`) alongside the API
 
 Build content first with `holix docs build`. Optional docs-chat widget uses a **separate** token (`HOLIX_DOCS_CHAT_TOKEN`) — not the gateway `hx_` key. See [DEPLOYMENT.md](DEPLOYMENT.md#documentation-site-build-and-seo).
 
+## Chat channels
+
+A channel package mounts its own routes on this gateway. Telegram and MAX are unchanged. The route depends on the package transport: `POST /v1/channels/<name>`, `POST /v1/channels/<name>/stream`, or WebSocket `/v1/channels/<name>/ws`. `GET /v1/channels/<name>/commands` lists the shared slash menu. gRPC listens on `grpc_bind`, not on this HTTP port.
+
+These routes do not use the gateway `hx_` key. If the package sets `shared_secret_env`, clients send `X-Holix-Channel-Token`. An empty secret leaves the route open, so a public gateway sets the variable. See [CHANNELS.md](CHANNELS.md).
+
 ## Metrics
 
 Two metrics surfaces — both require an **admin** API key:

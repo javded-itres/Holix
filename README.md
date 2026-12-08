@@ -180,6 +180,7 @@ holix gateway start
 | Skill Hub | [HUB.md](docs/en/HUB.md) |
 | API Gateway | [GATEWAY.md](docs/en/GATEWAY.md) |
 | **MAX messenger** | [MAX.md](docs/en/MAX.md) |
+| **Chat channels** | [CHANNELS.md](docs/en/CHANNELS.md) |
 | Logs | [LOGS.md](docs/en/LOGS.md) |
 | Doctor | [DOCTOR.md](docs/en/DOCTOR.md) |
 | Security | [SECURITY.md](docs/en/SECURITY.md) |
@@ -197,6 +198,7 @@ holix gateway start
 | Слэш-команды | [SLASH_COMMANDS.md](docs/ru/SLASH_COMMANDS.md) |
 | Начало | [START_HERE.md](docs/ru/START_HERE.md) |
 | **MAX** | [MAX.md](docs/ru/MAX.md) |
+| **Каналы чата** | [CHANNELS.md](docs/ru/CHANNELS.md) |
 | **Studio CE (локальная IDE)** | [holix-studio-ce](https://github.com/javded-itres/holix-studio-ce) |
 
 ---

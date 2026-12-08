@@ -56,7 +56,8 @@ HolixAgent (core/agent.py)
 | Supervisor | `cli/services/supervisor.py` | `gateway start` в фоне |
 | Doctor | `cli/doctor/` | Диагностика |
 | TUI | `cli/tui/code/` | Textual UI |
-| Слэши | `cli/shared/commands/` | TUI + Telegram `/` |
+| Слэши | `cli/shared/commands/` | TUI, Telegram, MAX и пакеты каналов |
+| Каналы чата | `core/channels/`, `cli/channels/` | HTTP, SSE, WebSocket, gRPC. Ядро не импортирует host |
 
 ## Конфигурация
 
@@ -92,6 +93,7 @@ Tools: `save_agent_soul`, `save_user_profile` в `core/tools/profile_identity.py
 | Один запрос | `holix run` |
 | HTTP | `holix gateway start` |
 | Telegram / MAX | companion в gateway |
+| Канал чата | точка входа `holix.channels`; маршруты на gateway |
 
 ## Целевые слои (рефакторинг)
 
@@ -119,15 +121,16 @@ cli / api / integrations  →  core
    Lifespan: `api.state.bind_from_container(container)` — те же инстансы для
    non-request кода и тестов через `api.state`.
 
-Внешнее поведение (companions Telegram/MAX, cron notify, сообщения об удалении профиля)
-регистрируется через hooks ``core.plugins`` из ``integrations.bootstrap`` — `core`
-не импортирует `cli` / `api` / `integrations` (проверяется тестами).
+Внешнее поведение (companions Telegram/MAX, cron notify, сообщения об удалении профиля
+и companions каналов) регистрируется через hooks ``core.plugins`` из
+``integrations.bootstrap`` — `core` не импортирует `cli` / `api` / `integrations`
+(проверяется тестами). Контракт канала — `core.channels`. Host слэш-команд — `cli.channels`.
 
 ## См. также
 
 - [EXECUTION_MODES.md](EXECUTION_MODES.md) — режимы, Reflexion, step budget
 - [SUBAGENTS.md](SUBAGENTS.md) — воркеры и supervisor
 - [CLI.md](CLI.md)
-- [GATEWAY.md](GATEWAY.md)
+- [GATEWAY.md](GATEWAY.md) · [CHANNELS.md](CHANNELS.md)
 - [MEMORY.md](MEMORY.md) · [MCP.md](MCP.md) · [MODELS.md](MODELS.md)
 - [SECURITY.md](SECURITY.md)

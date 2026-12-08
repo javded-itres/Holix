@@ -1,6 +1,6 @@
 # Holix Gateway API — полный справочник
 
-> **На сайте документации:** `/docs/gateway-api` (тот же текст, что и эта страница).  
+> **На сайте документации:** `/docs/gateway-api` (тот же текст, что и эта страница).
 > **Живой OpenAPI (вызов запросов):** `http://127.0.0.1:8000/docs` на порту gateway — не на порту сайта docs.
 
 Holix запускает **единый multi-profile HTTP gateway** с тремя публичными поверхностями:
@@ -47,9 +47,10 @@ Holix запускает **единый multi-profile HTTP gateway** с трем
 15. [Управление: config и env](#управление-config-и-env)
 16. [Управление: глобальные настройки](#управление-глобальные-настройки)
 17. [Управление: Telegram](#управление-telegram)
-18. [API чата сайта документации](#api-чата-сайта-документации)
-19. [Архитектура multi-profile](#архитектура-multi-profile)
-20. [Замечания по безопасности](#замечания-по-безопасности)
+18. [Каналы чата](#каналы-чата)
+19. [API чата сайта документации](#api-чата-сайта-документации)
+20. [Архитектура multi-profile](#архитектура-multi-profile)
+21. [Замечания по безопасности](#замечания-по-безопасности)
 
 ---
 
@@ -933,6 +934,36 @@ Telegram admin user id и сопоставленный профиль Holix.
 ### `POST …/sync-menu`
 
 Отправить меню команд бота в Telegram API.
+
+---
+
+## Каналы чата
+
+Префикс `/v1/channels/<name>`. Пакет с точкой входа `holix.channels` или методом host `register_channels` монтирует один транспорт. Telegram и MAX — не эти маршруты. Контракт: [CHANNELS.md](CHANNELS.md).
+
+Маршруты не используют ключ gateway `hx_`. Если пакет задал `shared_secret_env`, клиент шлёт заголовок `X-Holix-Channel-Token` с этим значением. Пустой секрет принимает вызов. На публичном gateway переменную задают. Неверный токен — HTTP 401. WebSocket с неверным токеном закрывается с кодом 4401.
+
+Тело — JSON: `peer_id`, `text` (или `message`), необязательные `user_id` и `metadata`. Ответ — `{"text","files"}`.
+
+### `GET /v1/channels/<name>/commands`
+
+Общее меню слэш-команд: `{"channel","transport","commands":[{"command","description"}]}`. Есть у HTTP, SSE и WebSocket. У gRPC этого маршрута нет.
+
+### `POST /v1/channels/<name>`
+
+Только транспорт HTTP. Возвращает JSON ответа.
+
+### `POST /v1/channels/<name>/stream`
+
+Только транспорт SSE. `text/event-stream`: строка `data:` с `{"type":"content","text","files"}`, затем `data: {"type":"done"}`.
+
+### WebSocket `/v1/channels/<name>/ws`
+
+Только транспорт WebSocket. Каждый текстовый кадр — то же JSON-тело. Каждый ответ — тот же JSON. Невалидный JSON получает `{"text":"invalid json","files":[]}`.
+
+### gRPC
+
+Не на HTTP-порту. Сервис `holix.channels.v1.Channel`, метод `Post`, сырые JSON-байты в обе стороны. Пакет задаёт `grpc_bind` (например `127.0.0.1:50061`). В окружении Holix нужен `grpcio`.
 
 ---
 

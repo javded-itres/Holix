@@ -10,6 +10,7 @@ TelegramShouldStart = Callable[[str], bool]
 TelegramRunner = Callable[[str], Awaitable[None]]
 MaxShouldPoll = Callable[[str], bool]
 MaxRunner = Callable[[str], Awaitable[None]]
+ChannelRunner = Callable[[str], Awaitable[None]]
 TelegramNotify = Callable[..., Awaitable[bool]]
 TelegramDocumentNotify = Callable[..., Awaitable[bool]]
 ListTelegramAdmins = Callable[[str], list[Any]]
@@ -35,6 +36,7 @@ class CompanionHooks:
     start_telegram: TelegramRunner | None = None
     max_should_poll: MaxShouldPoll | None = None
     start_max: MaxRunner | None = None
+    start_channels: ChannelRunner | None = None
 
 
 @dataclass

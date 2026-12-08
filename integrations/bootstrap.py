@@ -54,11 +54,26 @@ def _register_companions() -> None:
 
         await run_polling(load_max_settings(profile), profile=profile)
 
+    async def start_channels(profile: str) -> None:
+        import asyncio
+
+        from cli.channels.service import get_channel_service
+
+        service = get_channel_service(profile)
+        if not service.channels:
+            service.load()
+        await service.start()
+        try:
+            await asyncio.Future()
+        finally:
+            await service.stop()
+
     register_companion_hooks(
         telegram_should_start=telegram_should_start,
         start_telegram=start_telegram,
         max_should_poll=max_should_poll,
         start_max=start_max,
+        start_channels=start_channels,
     )
 
 

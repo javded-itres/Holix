@@ -48,7 +48,7 @@ Holix is a self-improving AI agent: memory, skills, MCP, CLI, TUI, API gateway, 
 
 ### Integrations & API
 
-- [TELEGRAM.md](TELEGRAM.md) · [MAX.md](MAX.md)
+- [TELEGRAM.md](TELEGRAM.md) · [MAX.md](MAX.md) · [CHANNELS.md](CHANNELS.md) — Slack, Discord, and other networks as packages
 - [GATEWAY.md](GATEWAY.md) · [GATEWAY_API.md](GATEWAY_API.md)
 - [Holix Studio CE](https://github.com/javded-itres/holix-studio-ce) — single-user local IDE (landing + Holix installer)
 - [Holix Studio Cloud](https://holix-studio.ru) — teams and hosted Studio

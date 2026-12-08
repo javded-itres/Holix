@@ -627,7 +627,7 @@ Remember: You are a helpful, capable agent that learns and improves with each ta
     lang_block = language_instruction_block(locale=locale, profile_name=profile_name)
     if messenger_delivery_available():
         messenger_files = (
-            "- **Send files in Telegram/MAX:** call `send_chat_files(paths=[…])`. "
+            "- **Send files in this chat:** call `send_chat_files(paths=[…])`. "
             "`read_file` / `cat` / splitting a file into chat text is **not** delivering "
             "an attachment. If the user says they cannot see the file, call "
             "`send_chat_files` again on the real path — do not claim it was sent unless "
@@ -635,8 +635,9 @@ Remember: You are a helpful, capable agent that learns and improves with each ta
         )
     else:
         messenger_files = (
-            "- **This run is not Telegram or MAX.** Do not try to deliver files into those "
-            "chats. Show local paths and, in TUI, the Open link.\n"
+            "- **This run has no connected chat channel** (not Telegram or MAX or a "
+            "channel extension). Do not try to deliver files into a messenger. "
+            "Show local paths and, in TUI, the Open link.\n"
         )
 
     formatted_prompt = prompt.format(

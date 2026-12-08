@@ -1,6 +1,6 @@
 # Holix Extensions
 
-> **SDK API:** `holix_sdk.__api_version__ == 1`  
+> **SDK API:** `holix_sdk.__api_version__ == 1`
 > Extensions are the supported way to add tools, slash commands, HTTP APIs, UI, and messenger plugins **without forking Holix core**.
 
 This page covers architecture, extension types, permissions, install paths, **end-to-end examples**, drop-ins, sidecars, Telegram/MAX plugins, LLM middleware, CLI, and a release checklist.
@@ -52,11 +52,12 @@ Related: [MCP](MCP.md) · [API Gateway](GATEWAY.md) · [API reference](GATEWAY_A
 | **Drop-in** | `~/.holix/profiles/<p>/extensions/<name>/` | Same without pip; delete folder = unload |
 | **Telegram plugin** | `holix.telegram.extensions` **or** host `register_telegram` | Bot commands, handlers, message gate, access check |
 | **MAX plugin** | `holix.max.extensions` **or** host `register_max` | Same for MAX |
+| **Chat channel** | `holix.channels` **or** host `register_channels` | Slack, Discord, or another network. Shared slash commands and agent tools. See [CHANNELS.md](CHANNELS.md). |
 | **External app** | Bearer API key | Mobile/web/SaaS via gateway |
 
-Built-in host extensions: `telegram`, `max`.  
-Reference agent: `packages/holix-extension-demo`.  
-Reference host UI: [holix-studio](https://github.com/javded-itres/holix-studio).  
+Built-in host extensions: `telegram`, `max`.
+Reference agent: `packages/holix-extension-demo`.
+Reference host UI: [holix-studio](https://github.com/javded-itres/holix-studio).
 Billing: `holix-telegram-billing`, `holix-max-billing`, `holix-billing-console`.
 
 ---
@@ -367,7 +368,7 @@ class BillingConsoleExt(ExtensionBase):
         }
 ```
 
-Supervisor records sidecars in gateway `state.json` and stops them on shutdown.  
+Supervisor records sidecars in gateway `state.json` and stops them on shutdown.
 Production example: **holix-billing-console** on port `8091`.
 
 ---
@@ -404,7 +405,7 @@ Reference: **holix-telegram-billing**.
 | Callbacks | `api.add_callback_handler` |
 | Webhook | `POST /api/holix/max-billing/webhook/yookassa` |
 
-Env: `HOLIX_MAX_BILLING_*` (falls back to shared YooKassa keys).  
+Env: `HOLIX_MAX_BILLING_*` (falls back to shared YooKassa keys).
 No native Stars on MAX — typically YooKassa redirect + webhook.
 
 Reference: **holix-max-billing**.
