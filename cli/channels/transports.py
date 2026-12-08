@@ -7,7 +7,7 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
-from core.channels.contract import Channel, InboundMessage, Transport
+from core.channels.contract import Channel, InboundMessage, transport_name
 from fastapi import WebSocket
 from fastapi.websockets import WebSocketDisconnect
 
@@ -37,7 +37,7 @@ def _authorized(channel: Channel, headers: Any) -> bool:
 
 def mount_builtin(app: Any, channel: Channel, binding: Any) -> None:
     """Attach the channel's transport to a FastAPI app. gRPC is not HTTP."""
-    if not channel.mount_builtin or channel.transport is Transport.GRPC:
+    if not channel.mount_builtin or transport_name(channel) == "grpc":
         return
     from fastapi import APIRouter, Header, HTTPException
     from fastapi.responses import StreamingResponse
@@ -53,13 +53,14 @@ def mount_builtin(app: Any, channel: Channel, binding: Any) -> None:
         _check(x_holix_channel_token)
         return {
             "channel": channel.name,
-            "transport": channel.transport.value,
+            "transport": transport_name(channel),
             "commands": [
                 {"command": name, "description": desc} for name, desc in binding.commands()
             ],
         }
 
-    if channel.transport is Transport.HTTP:
+    kind = transport_name(channel)
+    if kind == "http":
 
         @router.post("")
         async def post_message(
@@ -70,7 +71,7 @@ def mount_builtin(app: Any, channel: Channel, binding: Any) -> None:
             reply = await binding.handle(_payload(body))
             return {"text": reply.text, "files": reply.files}
 
-    elif channel.transport is Transport.SSE:
+    elif kind == "sse":
 
         @router.post("/stream")
         async def stream_message(
@@ -87,7 +88,7 @@ def mount_builtin(app: Any, channel: Channel, binding: Any) -> None:
 
             return StreamingResponse(events(), media_type="text/event-stream")
 
-    elif channel.transport is Transport.WEBSOCKET:
+    elif kind == "websocket":
 
         @router.websocket("/ws")
         async def socket(ws: WebSocket) -> None:

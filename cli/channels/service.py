@@ -6,7 +6,7 @@ import asyncio
 import logging
 from typing import Any
 
-from core.channels.contract import Channel, ChannelReply, InboundMessage, Transport
+from core.channels.contract import Channel, ChannelReply, InboundMessage, transport_name
 from core.channels.discovery import discover_channels
 
 from cli.channels.host import ChannelHost
@@ -111,11 +111,12 @@ class ChannelService:
         await self.stop()
         for channel in self.channels.values():
             binding = ChannelBindingImpl(self, channel)
-            if channel.transport is Transport.GRPC and channel.grpc_bind:
+            if transport_name(channel) == "grpc" and channel.grpc_bind:
                 server = await serve_grpc(channel, binding)
                 self._grpc.append(server)
             run_func = getattr(channel.run, "__func__", None)
-            if run_func is Channel.run:
+            # holix_sdk.Channel.run is a different function with the same qualname.
+            if run_func is Channel.run or getattr(run_func, "__qualname__", "") == "Channel.run":
                 continue
             self._tasks.append(
                 asyncio.create_task(channel.run(binding), name=f"holix-channel-{channel.name}")

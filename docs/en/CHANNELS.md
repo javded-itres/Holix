@@ -5,7 +5,7 @@ Telegram and MAX stay built in. Any other network is a separate package. The pac
 ## Contract
 
 ```python
-from core.channels import Channel, Transport
+from holix_sdk.channels import Channel, Transport
 
 class SlackChannel(Channel):
     name = "slack"

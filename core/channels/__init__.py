@@ -1,4 +1,4 @@
-"""Plug-in chat channels. Import this from a channel package."""
+"""Plug-in chat channels. Packages import ``holix_sdk.channels``."""
 
 from core.channels.contract import (
     Channel,

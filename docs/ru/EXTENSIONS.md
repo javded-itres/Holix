@@ -106,6 +106,7 @@ uv sync --extra sdk
 |--------|------------|
 | `holix_sdk` | `ExtensionBase`, `ExtensionContext`, `CAPABILITY_*` |
 | `holix_sdk.agent` | `AgentExtensionBase`, `SlashCommandSpec` |
+| `holix_sdk.channels` | `Channel`, `Transport` — Slack, Discord, HTTP, WebSocket, SSE, gRPC |
 | `holix_sdk.host` | Мост host UI → агент |
 | `holix_sdk.i18n` | Локализация |
 | `holix_sdk.models` | Выбор модели |

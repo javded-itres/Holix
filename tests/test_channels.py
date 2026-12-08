@@ -6,6 +6,7 @@ import json
 
 import pytest
 from core.channels import Channel, ChannelReply, InboundMessage, Transport, channels_from_extensions
+from core.channels.contract import transport_name
 from core.tools.execution_context import get_chat_delivery_bridge
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -97,6 +98,32 @@ async def test_new_session_changes_conversation_and_keeps_the_same_commands() ->
     assert len(seen) == 2
     assert seen[0] != seen[1]
     assert seen[1].startswith(seen[0] + "_")
+
+
+def test_sdk_shaped_channel_is_discovered_without_subclassing_core() -> None:
+    class Slack:
+        name = "slack"
+        transport = type("T", (), {"value": "http"})()
+        mount_builtin = True
+
+        async def send(self, peer_id: str, reply: object) -> None:
+            return None
+
+        async def run(self, binding: object) -> None:
+            return None
+
+        def expected_secret(self) -> str:
+            return ""
+
+    class Desk:
+        name = "desk"
+
+        def register_channels(self, bucket: list) -> None:
+            bucket.append(Slack())
+
+    found = channels_from_extensions([Desk()])
+    assert [item.name for item in found] == ["slack"]
+    assert transport_name(found[0]) == "http"
 
 
 def test_extension_register_channels_needs_no_core_edit() -> None:

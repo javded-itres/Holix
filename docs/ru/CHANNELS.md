@@ -5,7 +5,7 @@ Telegram и MAX остаются встроенными. Любая другая
 ## Контракт
 
 ```python
-from core.channels import Channel, Transport
+from holix_sdk.channels import Channel, Transport
 
 class SlackChannel(Channel):
     name = "slack"

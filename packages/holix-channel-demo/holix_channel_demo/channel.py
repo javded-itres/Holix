@@ -6,7 +6,7 @@ Discord, or another network. Do not add the channel to Holix core.
 
 from __future__ import annotations
 
-from core.channels import Channel, ChannelReply, Transport
+from holix_sdk.channels import Channel, ChannelReply, Transport
 
 
 class EchoChannel(Channel):

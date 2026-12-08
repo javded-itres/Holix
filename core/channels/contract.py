@@ -87,3 +87,14 @@ class Channel:
     async def run(self, binding: ChannelBinding) -> None:
         """Hold a private connection until cancelled. Default does nothing."""
         return None
+
+
+def transport_name(channel: Any) -> str:
+    """``http``, ``websocket``, ``sse``, or ``grpc``.
+
+    A package may use ``holix_sdk.channels.Transport``. Compare the value,
+    not the enum member.
+    """
+    transport = getattr(channel, "transport", "")
+    value = getattr(transport, "value", transport)
+    return str(value or "").strip().lower()

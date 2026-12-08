@@ -12,12 +12,27 @@ logger = logging.getLogger(__name__)
 CHANNEL_ENTRYPOINT_GROUP = "holix.channels"
 
 
+def _is_channel_instance(obj: Any) -> bool:
+    """True for ``core.channels.Channel`` and for ``holix_sdk.channels.Channel``."""
+    if isinstance(obj, Channel):
+        return True
+    name = getattr(obj, "name", None)
+    if not isinstance(name, str):
+        return False
+    return (
+        getattr(obj, "transport", None) is not None
+        and callable(getattr(obj, "send", None))
+        and callable(getattr(obj, "run", None))
+        and callable(getattr(obj, "expected_secret", None))
+    )
+
+
 def _as_channel(obj: Any, *, label: str) -> Channel | None:
     if isinstance(obj, type):
         obj = obj()
-    elif callable(obj) and not isinstance(obj, Channel):
+    elif callable(obj) and not _is_channel_instance(obj):
         obj = obj()
-    if not isinstance(obj, Channel):
+    if not _is_channel_instance(obj):
         logger.warning("channel %s did not return a Channel", label)
         return None
     if not (obj.name or "").strip():
@@ -45,7 +60,7 @@ def channels_from_extensions(extensions: list[Any]) -> list[Channel]:
             continue
         label = str(getattr(ext, "name", type(ext).__name__))
         for item in bucket:
-            channel = item if isinstance(item, Channel) else _as_channel(item, label=label)
+            channel = item if _is_channel_instance(item) else _as_channel(item, label=label)
             if channel is None or channel.name in seen:
                 continue
             seen.add(channel.name)

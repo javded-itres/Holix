@@ -7,7 +7,7 @@ name = "holix-channel-demo"
 version = "0.1.0"
 description = "Reference Holix channel extension"
 requires-python = ">=3.12"
-dependencies = ["Holix>=1.1.23"]
+dependencies = ["Holix>=1.1.23", "holix-sdk>=0.1.1"]
 
 [project.entry-points."holix.channels"]
 echo = "holix_channel_demo.channel:get_channel"
