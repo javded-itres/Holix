@@ -123,6 +123,16 @@ dev = [
     "build>=1.2.0",
     "twine>=6.0.0",
 ]
+# Compiler only. Not a runtime dependency of the Holix wheel.
+#   uv sync --group nuitka --extra telegram --extra max
+#   uv run python scripts/nuitka/build.py
+nuitka = [
+    "nuitka>=4.4,<5",
+    "ordered-set>=4.1",
+    "zstandard>=0.22",
+    # Nuitka rewrites importlib.metadata to this backport inside the binary.
+    "importlib-metadata>=8",
+]
 
 [tool.uv]
 package = true
@@ -193,6 +203,84 @@ ignore = ["E501"]
 "core/agent_execution.py" = ["E402"]
 "core/config_utils.py" = ["E402"]
 "core/loop_streaming.py" = ["E402"]
+
+# Standalone host binary. Consumed by scripts/nuitka/build.py.
+# The wheel build backend stays hatchling; do not point build-backend at Nuitka.
+[tool.nuitka]
+mode = "standalone"
+output-dir = "build/nuitka"
+output-filename = "holix"
+lto = "no"
+# Gateway and Telegram/MAX companions re-exec this binary as `holix -m <module>`.
+no-deployment-flag = "self-execution"
+assume-yes-for-downloads = true
+remove-output = true
+show-progress = true
+include-package = [
+    "cli",
+    "core",
+    "api",
+    "integrations",
+    "holix_media",
+    "opentelemetry",
+    "importlib_metadata",
+    "zipp",
+    "chromadb",
+    "chromadb_rust_bindings",
+    "langchain_core",
+    "langchain_protocol",
+    "langgraph",
+    "langsmith",
+]
+include-module = ["config"]
+include-package-data = ["cli", "core", "api", "integrations", "holix_media"]
+include-data-dir = [
+    "core/skills=core/skills",
+    "holix_media/skill=holix_media/skill",
+]
+include-data-files = [
+    ".env.example=.env.example",
+    "holix_media/settings.default.yaml=holix_media/settings.default.yaml",
+    "holix_media/holix.plugin.json=holix_media/holix.plugin.json",
+]
+nofollow-import-to = [
+    "tests",
+    "*.tests",
+    "pytest",
+    "ruff",
+    "mypy",
+    "pre_commit",
+    "playwright",
+    "faster_whisper",
+    "ctranslate2",
+    "pyright",
+    "jedi",
+    "psycopg",
+    "textual_serve",
+    "holix_extension_demo",
+    "holix_channel_demo",
+]
+
+[tool.holix.nuitka]
+# File compiled as the host executable. Dist folder: build/nuitka/holix_launcher.dist
+entry = "scripts/nuitka/holix_launcher.py"
+# Plugin .so files must be built with this Python minor and the same Nuitka.
+python = "3.12"
+
+# `--target extension --module <package>`. Imports of the host stay outside the .so.
+[tool.holix.nuitka.extension]
+output-dir = "build/nuitka/extensions"
+assume-yes-for-downloads = true
+remove-output = true
+nofollow-import-to = [
+    "holix_sdk",
+    "core",
+    "cli",
+    "api",
+    "integrations",
+    "holix_media",
+    "config",
+]
 
 [tool.mypy]
 python_version = "3.12"

@@ -1,0 +1,186 @@
+# Standalone Holix binaries for macOS, Linux, and Windows.
+# Manual: Actions → Nuitka binary → Run workflow.
+# Local:  uv run python scripts/nuitka/build.py
+#
+# A host build publishes downloadable archives on the GitHub Release
+# holix-bin-vX.Y.Z (this tag does not start with v, so it does not publish to PyPI).
+name: Nuitka binary
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: What to compile
+        type: choice
+        options:
+          - host
+          - extension
+        default: host
+      extension_module:
+        description: Package or module when target is extension
+        required: false
+        default: holix_extension_demo
+        type: string
+
+concurrency:
+  group: nuitka-${{ github.ref }}-${{ inputs.target }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: C toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential patchelf ccache
+
+      - name: MSVC environment (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install project and Nuitka
+        shell: bash
+        run: >-
+          uv sync --frozen --group nuitka
+          --extra telegram --extra max --extra otel
+          ${{ inputs.target == 'extension' && '--extra demo' || '' }}
+
+      - name: Compile
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ inputs.target }}" == "extension" ]]; then
+            uv run python scripts/nuitka/build.py \
+              --target extension \
+              --module "${{ inputs.extension_module }}"
+          else
+            uv run python scripts/nuitka/build.py
+          fi
+
+      - name: Smoke host binary
+        if: inputs.target == 'host'
+        shell: bash
+        env:
+          HOLIX_HOME: ${{ runner.temp }}/holix-nuitka
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: utf-8
+        run: |
+          set -euo pipefail
+          dist="$(find build/nuitka -maxdepth 1 -type d -name '*.dist' | head -n 1)"
+          test -n "$dist"
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            bin="$dist/holix.exe"
+          else
+            bin="$dist/holix"
+          fi
+          test -x "$bin" || test -f "$bin"
+          "$bin" version
+          "$bin" --help
+          "$bin" --run-module cli.services.compiled_imports
+
+      - name: Pack downloadable archive
+        if: inputs.target == 'host'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dist="$(find build/nuitka -maxdepth 1 -type d -name '*.dist' | head -n 1)"
+          rm -rf pack && mkdir -p pack dist-archives
+          cp -a "$dist" pack/holix
+          uv run python - <<'PY'
+          import os
+          import shutil
+          import tomllib
+          from pathlib import Path
+
+          version = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          os_name = os.environ["RUNNER_OS"].lower()
+          arch = os.environ["RUNNER_ARCH"].lower().replace("x64", "x64").replace("arm64", "arm64")
+          stem = f"holix-{version}-{os_name}-{arch}"
+          fmt = "zip" if os_name == "windows" else "gztar"
+          out = shutil.make_archive(stem, fmt, root_dir="pack", base_dir="holix")
+          dest = Path("dist-archives") / Path(out).name
+          Path(out).replace(dest)
+          print(dest)
+          PY
+
+      - name: Upload archive
+        if: inputs.target == 'host'
+        uses: actions/upload-artifact@v4
+        with:
+          name: holix-bin-${{ runner.os }}-${{ runner.arch }}
+          retention-days: 14
+          if-no-files-found: error
+          path: dist-archives/*
+
+      - name: Upload extension build
+        if: inputs.target == 'extension'
+        uses: actions/upload-artifact@v4
+        with:
+          name: holix-nuitka-${{ runner.os }}-extension
+          retention-days: 7
+          if-no-files-found: error
+          path: build/nuitka/extensions/**
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: inputs.target == 'host'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: holix-bin-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -n 1)"
+          tag="holix-bin-v${ver}"
+          title="Holix ${ver} binaries"
+          notes="$(cat <<EOF
+          Standalone Holix ${ver} for macOS (Apple silicon), Linux x64, and Windows x64.
+          Python is not required.
+
+          Unpack the archive and run:
+
+          - macOS / Linux: \`./holix/holix version\` then \`./holix/holix gateway start\`
+          - Windows: \`holix\\holix.exe version\` then \`holix\\holix.exe gateway start\`
+
+          Telegram and other secrets stay outside the binary. Put them in the
+          project \`.env\` or in \`\$HOLIX_HOME\` before \`gateway start\`.
+          EOF
+          )"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" release-assets/* --clobber
+          else
+            gh release create "$tag" release-assets/* \
+              --target "${{ github.sha }}" \
+              --title "$title" \
+              --notes "$notes"
+          fi
+          gh release view "$tag" --json url,assets --jq '{url: .url, assets: [.assets[].name]}'

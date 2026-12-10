@@ -171,7 +171,11 @@ def _build_command(spec: SidecarSpec) -> list[str]:
     if first == sys.executable or first.endswith(("python", "python3")) or os.path.isabs(first):
         return argv
     # Module form: -m pkg.module …
-    if first == "-m" or first.startswith("-"):
+    if first == "-m" and len(argv) >= 2:
+        from cli.runtime_exec import module_command
+
+        return module_command(argv[1], *argv[2:])
+    if first.startswith("-"):
         return [sys.executable, *argv]
     # Bare module path style: package.module as first token after -m convention
     return [sys.executable, *argv]

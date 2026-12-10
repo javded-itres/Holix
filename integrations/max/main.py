@@ -27,13 +27,18 @@ def main(profile: str = "default") -> None:
     asyncio.run(run_bot(profile))
 
 
+def cli_main(argv: list[str] | None = None) -> int:
+    """Process entry. ``argv`` is the argument list without the program name."""
+    parser = argparse.ArgumentParser(description="Holix MAX Long Polling worker")
+    parser.add_argument("--profile", default=os.environ.get("HOLIX_PROFILE", "default"))
+    cli_args = parser.parse_args(argv)
+    os.environ["HOLIX_PROFILE"] = cli_args.profile
+    main(cli_args.profile)
+    return 0
+
+
 if __name__ == "__main__":
     from core.platform_compat import ensure_multiprocessing_support
 
     ensure_multiprocessing_support()
-
-    parser = argparse.ArgumentParser(description="Holix MAX Long Polling worker")
-    parser.add_argument("--profile", default=os.environ.get("HOLIX_PROFILE", "default"))
-    cli_args = parser.parse_args()
-    os.environ["HOLIX_PROFILE"] = cli_args.profile
-    main(cli_args.profile)
+    raise SystemExit(cli_main())

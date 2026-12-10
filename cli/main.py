@@ -522,6 +522,10 @@ _register_base_commands()
 
 def main() -> None:
     """Console entry point (``pip install`` → ``holix`` on PATH)."""
+    from cli.runtime_exec import maybe_dispatch_run_module
+
+    maybe_dispatch_run_module()
+
     from core.logging.setup import configure_holix_logging
     from core.platform_compat import ensure_multiprocessing_support
 

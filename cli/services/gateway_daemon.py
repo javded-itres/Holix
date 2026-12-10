@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import re
 import subprocess
-import sys
 import time
 
 import httpx
 from core.platform_compat import popen_background, port_check_hint, terminate_process
 
+from cli.runtime_exec import module_command
 from cli.services.gateway_state import (
     GatewayState,
     clear_state,
@@ -171,9 +171,7 @@ def start_gateway_daemon(
     log_file = log_path(profile)
     log_file.parent.mkdir(parents=True, exist_ok=True)
     log_handle = open(log_file, "a", encoding="utf-8")
-    cmd = [
-        sys.executable,
-        "-m",
+    cmd = module_command(
         "cli.services.gateway_worker",
         "--host",
         host,
@@ -181,7 +179,7 @@ def start_gateway_daemon(
         str(port),
         "--profile",
         profile,
-    ]
+    )
     if reload:
         cmd.append("--reload")
     if with_docs:
@@ -216,7 +214,9 @@ def start_gateway_daemon(
     docs = docs_url(state)
     if docs:
         docs_alive = state.docs_pid is not None and is_process_alive(state.docs_pid)
-        print_info(f"Docs: {docs}" + ("" if docs_alive else " (process stopped — check gateway.log)"))
+        print_info(
+            f"Docs: {docs}" + ("" if docs_alive else " (process stopped — check gateway.log)")
+        )
     elif with_docs:
         print_warning("Documentation site was not started (see gateway.log)")
         print_info("Try: holix docs  — or reinstall: uv tool install . --force")
@@ -283,9 +283,7 @@ def stop_gateway_daemon(profile: str = "default") -> None:
     if state.docs_host and state.docs_port:
         from cli.utils.ports import wait_for_port_available
 
-        bind_host = (
-            "127.0.0.1" if state.docs_host in ("0.0.0.0", "::") else state.docs_host
-        )
+        bind_host = "127.0.0.1" if state.docs_host in ("0.0.0.0", "::") else state.docs_host
         wait_for_port_available(bind_host, state.docs_port, timeout=8.0)
 
     if is_process_alive(state.pid):
@@ -316,9 +314,7 @@ def gateway_status(profile: str = "default") -> None:
         lines = [f"[yellow]Profile '{profile}' has no running gateway.[/yellow]", ""]
         lines.append("[cyan]Other running gateways:[/cyan]")
         for other in running:
-            lines.append(
-                f"  • {other.profile}: http://{other.host}:{other.port} (pid={other.pid})"
-            )
+            lines.append(f"  • {other.profile}: http://{other.host}:{other.port} (pid={other.pid})")
         print_panel("\n".join(lines), title="Gateway Status", border_style="yellow")
         return
 
@@ -351,8 +347,7 @@ def gateway_status(profile: str = "default") -> None:
     if state.max_pid:
         max_alive = is_process_alive(state.max_pid)
         lines.append(
-            f"[cyan]MAX PID:[/cyan] {state.max_pid} "
-            f"({'running' if max_alive else 'stopped'})"
+            f"[cyan]MAX PID:[/cyan] {state.max_pid} ({'running' if max_alive else 'stopped'})"
         )
     for sc in state.sidecars or []:
         label = sc.get("label") or sc.get("id") or "sidecar"
@@ -364,19 +359,14 @@ def gateway_status(profile: str = "default") -> None:
         alive = sc_pid and is_process_alive(sc_pid)
         lines.append(
             f"[cyan]Sidecar {label}:[/cyan] {url} "
-            f"({'running' if alive else 'stopped'}"
-            + (f", pid={sc_pid}" if sc_pid else "")
-            + ")"
+            f"({'running' if alive else 'stopped'}" + (f", pid={sc_pid}" if sc_pid else "") + ")"
         )
     from cli.services.gateway_state import docs_url
 
     docs = docs_url(state)
     if docs:
         docs_alive = state.docs_pid is not None and is_process_alive(state.docs_pid)
-        lines.append(
-            f"[cyan]Docs:[/cyan] {docs} "
-            f"({'running' if docs_alive else 'stopped'})"
-        )
+        lines.append(f"[cyan]Docs:[/cyan] {docs} ({'running' if docs_alive else 'stopped'})")
 
     try:
         resp = httpx.get(health_url(state), timeout=2.0)
@@ -440,17 +430,12 @@ def reload_gateway_daemon(profile: str = "default") -> None:
         _start_gateway_from_env(profile)
         return
 
-    print_info(
-        f"Reloading configuration for profile '{profile}' "
-        "(agent, cron, Telegram, docs)…"
-    )
+    print_info(f"Reloading configuration for profile '{profile}' (agent, cron, Telegram, docs)…")
     try:
         body = post_profile_reload(state, profile)
     except GatewayClientError as exc:
         print_error(str(exc))
-        print_info(
-            f"For a full process restart use: holix -p {profile} gateway restart"
-        )
+        print_info(f"For a full process restart use: holix -p {profile} gateway restart")
         raise SystemExit(1) from exc
 
     state = load_state(profile) or state
@@ -497,8 +482,10 @@ def restart_gateway_daemon(profile: str = "default") -> None:
         return
 
     host, port, profile, reload = state.host, state.port, state.profile, state.reload
-    with_docs = state.docs_pid is not None or _env_bool("HOLIX_GATEWAY_WITH_DOCS") or _env_bool(
-        "HOLIX_GATEWAY_DOCS"
+    with_docs = (
+        state.docs_pid is not None
+        or _env_bool("HOLIX_GATEWAY_WITH_DOCS")
+        or _env_bool("HOLIX_GATEWAY_DOCS")
     )
     docs_host = state.docs_host or os.environ.get("HOLIX_DOCS_HOST", "127.0.0.1")
     docs_port = state.docs_port or int(os.environ.get("HOLIX_DOCS_PORT", "8080"))

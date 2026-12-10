@@ -5,13 +5,13 @@ from __future__ import annotations
 import asyncio
 import os
 import subprocess
-import sys
 from typing import NoReturn
 
 from core.platform_compat import popen_background
 from integrations.max.gateway_routes import max_enabled, max_should_poll, max_should_webhook
 from integrations.telegram.config import load_telegram_settings, telegram_aiogram_available
 
+from cli.runtime_exec import module_command
 from cli.services.docs_site import docs_url, resolve_web_docs_dir
 from cli.services.extension_sidecars import (
     sidecars_to_state,
@@ -208,9 +208,7 @@ def _docs_subprocess(
     docs_env["HOLIX_GATEWAY_HOST"] = gateway_host
     docs_env["HOLIX_GATEWAY_PORT"] = str(gateway_port)
     proc = popen_background(
-        [
-            sys.executable,
-            "-m",
+        module_command(
             "cli.services.docs_worker",
             "--host",
             host,
@@ -218,7 +216,7 @@ def _docs_subprocess(
             str(port),
             "--profile",
             profile,
-        ],
+        ),
         env=docs_env,
     )
     if proc.pid:
@@ -314,7 +312,7 @@ def _cron_subprocess(profile: str) -> subprocess.Popen[bytes] | None:
     env["HOLIX_PROFILE"] = profile
     print_success("Cron scheduler starting in subprocess (all profiles)")
     return popen_background(
-        [sys.executable, "-m", "cli.services.cron_worker"],
+        module_command("cli.services.cron_worker"),
         env=env,
     )
 
@@ -339,7 +337,7 @@ def _max_subprocess(profile: str) -> subprocess.Popen[bytes] | None:
     companion_cwd = profile_workspace_cwd(profile)
     print_success(f"MAX bot starting in subprocess (polling, profile={profile})")
     proc = popen_background(
-        [sys.executable, "-m", "integrations.max.main", "--profile", profile],
+        module_command("integrations.max.main", "--profile", profile),
         env=env,
         cwd=companion_cwd,
     )
@@ -403,7 +401,7 @@ def _telegram_subprocess(profile: str) -> subprocess.Popen[bytes] | None:
     companion_cwd = profile_workspace_cwd(profile)
     print_success(f"Telegram bot starting in subprocess (profile={profile})")
     proc = popen_background(
-        [sys.executable, "-m", "integrations.telegram.main", "--profile", profile],
+        module_command("integrations.telegram.main", "--profile", profile),
         env=env,
         cwd=companion_cwd,
     )

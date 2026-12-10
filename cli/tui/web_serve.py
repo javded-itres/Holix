@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import shlex
-import sys
 
 from cli.tui.web_security import (
     WebTuiSecurityPolicy,
@@ -46,7 +45,9 @@ def run_tui_web(
     from cli.tui.workspace import capture_tui_launch_cwd
 
     capture_tui_launch_cwd()
-    cmd = shlex.join([sys.executable, "-m", "cli.tui.web_entry", "--profile", profile])
+    from cli.runtime_exec import module_command
+
+    cmd = shlex.join(module_command("cli.tui.web_entry", "--profile", profile))
     server = HolixWebTuiServer(
         cmd,
         host=policy.host,
