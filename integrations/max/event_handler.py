@@ -215,6 +215,8 @@ class MaxEventHandler:
                 )
 
             elif isinstance(event, ConfirmationRequestEvent):
+                if (event.metadata or {}).get("voice_ui"):
+                    return
                 buf.set_thinking(None)
                 self._presenter.schedule_edit(force=True)
                 self._presenter.enqueue_outbound(self._approvals.on_confirmation_request(event))

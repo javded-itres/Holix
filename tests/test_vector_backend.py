@@ -39,6 +39,31 @@ def test_tui_process_keeps_chroma_on_disk_closed(monkeypatch: pytest.MonkeyPatch
     assert resolve_vector_backend_name(pg) == "pgvector"
 
 
+def test_stray_companion_pids_match_profile_only() -> None:
+    from cli.services.supervisor import stray_companion_pids
+
+    commands = [
+        (10, "python -m integrations.max.main --profile default"),
+        (11, "python -m integrations.max.main --profile other"),
+        (12, "python -m integrations.telegram.main --profile default"),
+        (13, "python -m integrations.max.main --profile=default"),
+    ]
+    assert stray_companion_pids(
+        commands,
+        module="integrations.max.main",
+        profile="default",
+        skip_pid=13,
+    ) == [10]
+
+
+def test_companion_process_keeps_chroma_on_disk_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOLIX_COMPANION_PROCESS", "1")
+    chroma = HolixRuntimeConfig.from_settings().with_overrides(vector_backend="chroma")
+    assert resolve_vector_backend_name(chroma) == "memory"
+    pg = HolixRuntimeConfig.from_settings().with_overrides(vector_backend="pgvector")
+    assert resolve_vector_backend_name(pg) == "pgvector"
+
+
 def test_memory_backend_upsert_query_delete() -> None:
     cfg = HolixRuntimeConfig.from_settings().with_overrides(
         vector_backend="memory",

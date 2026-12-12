@@ -1,6 +1,13 @@
 # Start Here
 
-Checklist after [INSTALLATION.md](INSTALLATION.md). Assumes `holix` is on your PATH (Path A) or Docker is running (Path B).
+Checklist after [INSTALLATION.md](INSTALLATION.md). Assumes `holix` is on your PATH (binary or Path A) or Docker is running (Path B).
+
+The binary installer runs first-time setup immediately. Then open a new terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/javded-itres/Holix/main/scripts/install-binary.sh | bash
+holix gateway start
+```
 
 ## 1. Verify install
 
@@ -29,6 +36,8 @@ holix models setup
 holix models list
 holix config show
 ```
+
+On the binary, Telegram is configured in `holix bootstrap` (token and your user id). The bot starts with `holix gateway start`. `holix telegram setup` belongs to the PyPI install.
 
 ## 3. Choose an interface
 

@@ -545,6 +545,39 @@ class Settings(BaseSettings):
         default="whisper-1",
         validation_alias=AliasChoices("HOLIX_WHISPER_MODEL", "WHISPER_MODEL"),
     )
+    voice_audiosocket_host: str = Field(
+        default="127.0.0.1",
+        validation_alias="HOLIX_VOICE_AUDIOSOCKET_HOST",
+        description="Asterisk AudioSocket bind address. Used when the port is set.",
+    )
+    voice_audiosocket_port: int = Field(
+        default=0,
+        validation_alias="HOLIX_VOICE_AUDIOSOCKET_PORT",
+        description="Asterisk AudioSocket TCP port. 0 disables the phone listener.",
+    )
+    voice_tts_base_url: str = Field(
+        default="",
+        validation_alias="HOLIX_TTS_BASE_URL",
+        description="OpenAI-compatible TTS base URL. Empty sends text only (the browser can speak).",
+    )
+    voice_tts_api_key: str = Field(
+        default="",
+        validation_alias="HOLIX_TTS_API_KEY",
+        description="Bearer token for HOLIX_TTS_BASE_URL.",
+    )
+    voice_tts_model: str = Field(
+        default="tts-1",
+        validation_alias="HOLIX_TTS_MODEL",
+    )
+    voice_tts_voice: str = Field(
+        default="alloy",
+        validation_alias="HOLIX_TTS_VOICE",
+    )
+    voice_tts_sample_rate: int = Field(
+        default=24000,
+        validation_alias="HOLIX_TTS_SAMPLE_RATE",
+        description="Sample rate of raw PCM from the TTS server (OpenAI pcm is 24000).",
+    )
 
     # Logging
     log_level: str = Field(

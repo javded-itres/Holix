@@ -40,7 +40,15 @@ _ARG_KV_RE = re.compile(
 )
 _BARE_TOOL_LINE_RE = re.compile(r"(?im)^\s*<?/?tool_call>?\s*$")
 _LEAK_MARKUP_RE = re.compile(
-    r"(?is)(</?tool_call\b|<function\s*=|<parameter\s*=|\btool_calls?\b)",
+    r"(?is)(</?tool_call\b|<function\s*=|<parameter\s*=|\btool_calls?\b|<execute\b)",
+)
+_EXECUTE_RE = re.compile(
+    r"<execute\b([^>]*)(?:/>|>([\s\S]*?)</execute>)",
+    re.IGNORECASE,
+)
+_EXECUTE_CMD_RE = re.compile(
+    r"""command\s*=\s*(?:"([^"]*)"|'([^']*)')""",
+    re.IGNORECASE,
 )
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_\-.]{0,80}$")
 
@@ -55,6 +63,7 @@ def strip_tool_call_markup(text: str | None) -> str:
     if not text:
         return ""
     cleaned = _TOOL_BLOCK_RE.sub("", str(text))
+    cleaned = _EXECUTE_RE.sub("", cleaned)
     cleaned = re.sub(r"(?is)</?tool_call\b[^>]*>", "", cleaned)
     cleaned = re.sub(r"(?is)<function\s*=[^>]*>[\s\S]*?</function>", "", cleaned)
     cleaned = _BARE_TOOL_LINE_RE.sub("", cleaned)
@@ -162,6 +171,13 @@ def extract_textual_tool_calls(
     known = _known_tool_names(tools)
     found: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
+
+    for call in _parse_execute_commands(raw, known=known):
+        key = (call["function"]["name"], call["function"]["arguments"])
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(call)
 
     blocks = _TOOL_BLOCK_RE.findall(raw)
     if not blocks and looks_like_leaked_tool_markup(raw):
@@ -351,6 +367,34 @@ def _known_tool_names(tools: list[Any] | None) -> set[str]:
         if isinstance(name, str) and name.strip():
             names.add(name.strip())
     return names
+
+
+def _parse_execute_commands(text: str, *, known: set[str]) -> list[dict[str, Any]]:
+    """``<execute command="ls"/>`` is a shell call, not a tool named execute."""
+    name = _shell_tool_name(known)
+    if not name:
+        return []
+    out: list[dict[str, Any]] = []
+    for attrs, body in _EXECUTE_RE.findall(text or ""):
+        match = _EXECUTE_CMD_RE.search(attrs or "")
+        if match:
+            command = match.group(1) if match.group(1) is not None else match.group(2)
+        else:
+            command = body or ""
+        command = str(command or "").strip()
+        if not command:
+            continue
+        out.append(_make_call(name, {"command": command}))
+    return out
+
+
+def _shell_tool_name(known: set[str]) -> str:
+    if not known:
+        return "run_terminal_command"
+    for name in ("run_terminal_command", "terminal", "execute_terminal_command"):
+        if name in known:
+            return name
+    return ""
 
 
 def _parse_tool_block(block: str, *, known: set[str]) -> list[dict[str, Any]]:

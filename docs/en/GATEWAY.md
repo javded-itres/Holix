@@ -4,6 +4,8 @@ OpenAI-compatible HTTP API, Hermes-compatible surface, Holix Management API, and
 
 **Full API reference:** [GATEWAY_API.md](GATEWAY_API.md) — Hermes mapping, `/api/holix/` management, auth, SaaS curl examples.
 
+**Live voice** (browser microphone and an Asterisk call, with barge-in): [VOICE_LIVE.md](VOICE_LIVE.md). The dialogue stays on the gateway (`/v1/voice/live`). The screen is the sibling project HolixDialogue.
+
 ## Commands
 
 Gateway commands apply to the **active profile**. For `default`, omit `-p`:

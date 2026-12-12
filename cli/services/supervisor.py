@@ -307,9 +307,16 @@ async def _run_supervisor_async(
         print_info("All services stopped.")
 
 
-def _cron_subprocess(profile: str) -> subprocess.Popen[bytes] | None:
+def _companion_env(profile: str) -> dict[str, str]:
+    """Env for a side process. It must not open the gateway's Chroma directory."""
     env = os.environ.copy()
     env["HOLIX_PROFILE"] = profile
+    env["HOLIX_COMPANION_PROCESS"] = "1"
+    return env
+
+
+def _cron_subprocess(profile: str) -> subprocess.Popen[bytes] | None:
+    env = _companion_env(profile)
     print_success("Cron scheduler starting in subprocess (all profiles)")
     return popen_background(
         module_command("cli.services.cron_worker"),
@@ -330,8 +337,7 @@ def _max_subprocess(profile: str) -> subprocess.Popen[bytes] | None:
         return None
 
     _terminate_stray_module_workers("integrations.max.main", profile)
-    env = os.environ.copy()
-    env["HOLIX_PROFILE"] = profile
+    env = _companion_env(profile)
     from core.project.workspace_root import profile_workspace_cwd
 
     companion_cwd = profile_workspace_cwd(profile)
@@ -346,20 +352,16 @@ def _max_subprocess(profile: str) -> subprocess.Popen[bytes] | None:
     return proc
 
 
-def _terminate_stray_module_workers(module: str, profile: str) -> None:
-    """Stop other OS processes for the same companion module+profile (avoid dual poll)."""
-    from core.platform_compat import is_process_alive, terminate_process
+def _process_commands() -> list[tuple[int, str]]:
+    """Pid and command line. ``/proc`` on Linux, ``ps`` on macOS."""
+    import pathlib
+    import subprocess
 
-    profile_flag = f"--profile {profile}"
-    profile_flag_eq = f"--profile={profile}"
-    try:
-        import pathlib
-
-        for proc_dir in pathlib.Path("/proc").iterdir():
+    proc_root = pathlib.Path("/proc")
+    if proc_root.is_dir():
+        rows: list[tuple[int, str]] = []
+        for proc_dir in proc_root.iterdir():
             if not proc_dir.name.isdigit():
-                continue
-            pid = int(proc_dir.name)
-            if pid == os.getpid() or not is_process_alive(pid):
                 continue
             try:
                 cmd = (
@@ -370,15 +372,63 @@ def _terminate_stray_module_workers(module: str, profile: str) -> None:
                 )
             except (OSError, PermissionError):
                 continue
-            if module not in cmd:
-                continue
-            # Require explicit profile flag so multi-profile hosts are not disrupted.
-            if profile_flag not in cmd and profile_flag_eq not in cmd:
-                continue
-            print_warning(f"Stopping stray {module} pid={pid} (profile={profile})")
-            terminate_process(pid, grace=3.0)
+            rows.append((int(proc_dir.name), cmd))
+        return rows
+    listed = subprocess.run(
+        ["ps", "-ax", "-o", "pid=,command="],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    rows = []
+    for line in (listed.stdout or "").splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        pid_text, _, cmd = text.partition(" ")
+        if pid_text.isdigit() and cmd:
+            rows.append((int(pid_text), cmd))
+    return rows
+
+
+def stray_companion_pids(
+    commands: list[tuple[int, str]],
+    *,
+    module: str,
+    profile: str,
+    skip_pid: int,
+) -> list[int]:
+    """Companions of this module and profile, excluding the caller."""
+    profile_flag = f"--profile {profile}"
+    profile_flag_eq = f"--profile={profile}"
+    found: list[int] = []
+    for pid, cmd in commands:
+        if pid == skip_pid or module not in cmd:
+            continue
+        if profile_flag not in cmd and profile_flag_eq not in cmd:
+            continue
+        found.append(pid)
+    return found
+
+
+def _terminate_stray_module_workers(module: str, profile: str) -> None:
+    """Stop other OS processes for the same companion module+profile (avoid dual poll)."""
+    from core.platform_compat import is_process_alive, terminate_process
+
+    try:
+        pids = stray_companion_pids(
+            _process_commands(),
+            module=module,
+            profile=profile,
+            skip_pid=os.getpid(),
+        )
     except Exception:
-        pass
+        return
+    for pid in pids:
+        if not is_process_alive(pid):
+            continue
+        print_warning(f"Stopping stray {module} pid={pid} (profile={profile})")
+        terminate_process(pid, grace=3.0)
 
 
 def _telegram_subprocess(profile: str) -> subprocess.Popen[bytes] | None:
@@ -394,8 +444,7 @@ def _telegram_subprocess(profile: str) -> subprocess.Popen[bytes] | None:
         return None
 
     _terminate_stray_module_workers("integrations.telegram.main", profile)
-    env = os.environ.copy()
-    env["HOLIX_PROFILE"] = profile
+    env = _companion_env(profile)
     from core.project.workspace_root import profile_workspace_cwd
 
     companion_cwd = profile_workspace_cwd(profile)

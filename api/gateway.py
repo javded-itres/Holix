@@ -42,6 +42,7 @@ from api.routers import (
     holix_skills,
     holix_telegram,
     legacy_v1,
+    voice_live,
 )
 from config import settings
 
@@ -97,6 +98,29 @@ async def lifespan(app: FastAPI):
 
     asyncio.create_task(_warm_gateway(), name="holix-gateway-warm")
 
+    voice_server = None
+    if settings.voice_audiosocket_port > 0:
+        from core.voice.audiosocket import start_audiosocket_server
+
+        async def _phone_session(conversation_id: str):
+            return await voice_live.session_for_profile(
+                container,
+                profile=host_profile,
+                conversation_id=conversation_id,
+                sample_rate=8000,
+            )
+
+        try:
+            voice_server = await start_audiosocket_server(
+                settings.voice_audiosocket_host,
+                settings.voice_audiosocket_port,
+                _phone_session,
+            )
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception("AudioSocket failed to listen")
+
     try:
         await init_max_webhook(host_profile)
     except Exception:
@@ -109,6 +133,9 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    if voice_server is not None:
+        voice_server.close()
+        await voice_server.wait_closed()
     if gw.companions is not None:
         await gw.companions.shutdown_all()
     if gw.registry is not None:
@@ -141,6 +168,7 @@ app.include_router(health.router)
 app.include_router(a2a.router)
 app.include_router(hermes_v1.router)
 app.include_router(legacy_v1.router)
+app.include_router(voice_live.router)
 app.include_router(hermes_jobs.router)
 app.include_router(hermes_sessions.router)
 app.include_router(admin.router)

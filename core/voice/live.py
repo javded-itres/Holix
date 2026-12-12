@@ -1,0 +1,910 @@
+"""Realtime voice turn-taking with barge-in.
+
+Audio in and out is PCM16 mono. A transport (browser WebSocket or Asterisk
+AudioSocket) pushes frames and reads events. Speech is detected locally.
+When the caller talks over the agent, the current reply is cancelled.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+import time
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Protocol
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class VoiceEvent:
+    """One message from a live voice session to its transport."""
+
+    type: str
+    text: str = ""
+    final: bool = False
+    pcm: bytes = b""
+    state: str = ""
+    tool_id: str = ""
+    tool_name: str = ""
+    tool_args: str = ""
+
+
+@dataclass(frozen=True)
+class VoiceNote:
+    """A line to show in the transcript. It is not spoken aloud."""
+
+    text: str
+
+
+class VoiceSpeaker(Protocol):
+    """One remembered voice. A missing print still accepts the caller."""
+
+    def enrolled(self) -> bool: ...
+
+    def accepts(self, pcm: bytes, sample_rate: int) -> bool: ...
+
+
+_STRANGER = "Чужой голос. Команду не принимаю."
+
+
+@dataclass(frozen=True)
+class VoiceCue:
+    """Visual hint for the dialogue page. It is not spoken and not logged."""
+
+    kind: str
+    value: str
+    name: str = ""
+
+
+class VoiceHooks(Protocol):
+    """STT, agent, and TTS used by a live session. Tests pass fakes."""
+
+    async def transcribe(self, pcm: bytes, sample_rate: int) -> str: ...
+
+    def reply(
+        self,
+        text: str,
+        conversation_id: str,
+        cancel: asyncio.Event,
+    ) -> AsyncIterator[str | VoiceNote | VoiceCue]: ...
+
+    def synthesize(
+        self,
+        text: str,
+        sample_rate: int,
+        cancel: asyncio.Event,
+    ) -> AsyncIterator[bytes]: ...
+
+
+@dataclass
+class EndpointDetector:
+    """Energy VAD. ``feed`` returns ``start`` and ``end`` markers."""
+
+    sample_rate: int
+    speech_rms: float = 180.0
+    adaptive: bool = True
+    noise_ratio: float = 2.2
+    barge_ratio: float = 4.0
+    barge_rms: float = 900.0
+    calibrate_frames: int = 6
+    frame_ms: int = 20
+    start_frames: int = 3
+    barge_frames: int = 6
+    end_silence_ms: int = 550
+    max_utterance_ms: int = 30_000
+    last_rms: float = 0.0
+    _pending: bytearray = field(default_factory=bytearray)
+    _speech: bytearray = field(default_factory=bytearray)
+    _preroll: bytearray = field(default_factory=bytearray)
+    _in_speech: bool = False
+    _hot_frames: int = 0
+    _silence_ms: int = 0
+    _noise: float = 0.0
+    _calibrated: int = 0
+
+    def __post_init__(self) -> None:
+        samples = max(1, self.sample_rate * self.frame_ms // 1000)
+        self.frame_bytes = samples * 2
+
+    def reset(self) -> None:
+        self._pending.clear()
+        self._speech.clear()
+        self._preroll.clear()
+        self._in_speech = False
+        self._hot_frames = 0
+        self._silence_ms = 0
+
+    def _hot(self, level: float, frame: bytes, *, interrupt: bool) -> bool:
+        """Speech is louder than the room. A steady noise floor is not speech.
+
+        An interruption has to be a nearby voice: louder than the room and
+        pitched like speech. Fans, clinks and distant noise stay below that.
+        """
+        floor = self.barge_rms if interrupt else self.speech_rms
+        ratio = self.barge_ratio if interrupt else self.noise_ratio
+        threshold = floor
+        if self.adaptive:
+            threshold = max(threshold, self._noise * ratio)
+        if level < threshold:
+            return False
+        if not interrupt:
+            return True
+        from core.voice.pcm import pcm_is_voiced
+
+        return pcm_is_voiced(frame, self.sample_rate)
+
+    def feed(self, pcm: bytes, *, interrupt: bool) -> list[tuple[str, bytes]]:
+        from core.voice.pcm import pcm_rms
+
+        events: list[tuple[str, bytes]] = []
+        self._pending.extend(pcm)
+        needed = self.barge_frames if interrupt else self.start_frames
+        while len(self._pending) >= self.frame_bytes:
+            frame = bytes(self._pending[: self.frame_bytes])
+            del self._pending[: self.frame_bytes]
+            level = pcm_rms(frame)
+            self.last_rms = level
+            # The first frames are the room, including a loud AGC floor.
+            if self.adaptive and not self._in_speech and self._calibrated < self.calibrate_frames:
+                self._calibrated += 1
+                self._noise = level if self._calibrated == 1 else (self._noise + level) / 2
+                self._preroll.extend(frame)
+                keep = self.frame_bytes * 8
+                if len(self._preroll) > keep:
+                    del self._preroll[:-keep]
+                continue
+            hot = self._hot(level, frame, interrupt=interrupt)
+            if not self._in_speech:
+                if hot:
+                    self._hot_frames += 1
+                    self._preroll.extend(frame)
+                    if self._hot_frames >= needed:
+                        self._in_speech = True
+                        self._speech = bytearray(self._preroll)
+                        self._silence_ms = 0
+                        events.append(("start", b""))
+                else:
+                    self._hot_frames = 0
+                    self._noise = self._noise * 0.85 + level * 0.15
+                    self._preroll.extend(frame)
+                    keep = self.frame_bytes * 8
+                    if len(self._preroll) > keep:
+                        del self._preroll[:-keep]
+                continue
+            self._speech.extend(frame)
+            if hot:
+                self._silence_ms = 0
+            else:
+                self._silence_ms += self.frame_ms
+            uttered_ms = len(self._speech) * 1000 // max(self.sample_rate * 2, 1)
+            if self._silence_ms >= self.end_silence_ms or uttered_ms >= self.max_utterance_ms:
+                events.append(("end", bytes(self._speech)))
+                self._in_speech = False
+                self._speech.clear()
+                self._preroll.clear()
+                self._hot_frames = 0
+                self._silence_ms = 0
+        return events
+
+
+def _tool_args_preview(arguments: object) -> str:
+    """Short lines for the dialogue card. Large values stay off the page."""
+    if not isinstance(arguments, dict):
+        return ""
+    lines: list[str] = []
+    for key, value in list(arguments.items())[:8]:
+        if isinstance(value, str):
+            text = value
+        else:
+            import json
+
+            text = json.dumps(value, ensure_ascii=False)
+        text = " ".join(text.split())
+        if len(text) > 180:
+            text = text[:180] + "…"
+        lines.append(f"{key}: {text}")
+    return "\n".join(lines)
+
+
+class LiveVoiceSession:
+    """One caller. Push PCM, then iterate events until ``close``."""
+
+    def __init__(
+        self,
+        hooks: VoiceHooks,
+        *,
+        sample_rate: int = 16000,
+        output_rate: int | None = None,
+        conversation_id: str = "voice",
+        speaker: VoiceSpeaker | None = None,
+        speech_rms: float = 180.0,
+        end_silence_ms: int = 550,
+        start_frames: int = 3,
+        barge_frames: int = 6,
+        adaptive: bool = True,
+    ) -> None:
+        self.hooks = hooks
+        self.sample_rate = sample_rate
+        self.output_rate = output_rate or sample_rate
+        self.conversation_id = conversation_id
+        self.speaker = speaker
+        self.state = "listening"
+        self.detector = EndpointDetector(
+            sample_rate,
+            speech_rms=speech_rms,
+            end_silence_ms=end_silence_ms,
+            start_frames=start_frames,
+            barge_frames=barge_frames,
+            adaptive=adaptive,
+        )
+        self._audio: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._events: asyncio.Queue[VoiceEvent | None] = asyncio.Queue()
+        self._cancel = asyncio.Event()
+        self._turn: asyncio.Task[None] | None = None
+        self._closed = False
+        self._level_frames = 0
+        self._audible_until = 0.0
+        self._hold_mic = False
+        self._tools_running = 0
+        self._device_wait: dict[str, asyncio.Future[str]] = {}
+        self._stop_listen: asyncio.Task[None] | None = None
+        self._pending_tools: set[str] = set()
+        self._tool_listener: object | None = None
+        self._media_listener: object | None = None
+        self._shown_media: set[str] = set()
+        self._subscribers: list[asyncio.Queue[VoiceEvent | None]] = []
+        self._story: list[VoiceEvent] = []
+        self._tool_events: dict[str, VoiceEvent] = {}
+        self._story_path: object | None = None
+        self._worker: asyncio.Task[None] | None = None
+        self._event_consumers = 0
+        self._fanout = threading.Lock()
+        self._watch_tools()
+        self._watch_media()
+
+    def push_pcm(self, pcm: bytes) -> None:
+        if pcm and not self._closed:
+            self._audio.put_nowait(pcm)
+
+    def submit_text(self, text: str) -> None:
+        """Start a turn from typed text. The microphone is not required."""
+        cleaned = text.strip()
+        if not cleaned or self._closed:
+            return
+        from core.voice.stop import is_stop_command
+
+        if is_stop_command(cleaned):
+            asyncio.create_task(self._barge(reset_detector=True))
+            return
+        self._begin_turn(b"", text=cleaned)
+
+    def decide_tool(self, tool_id: str, allow: bool) -> bool:
+        """Allow or deny a tool the dialogue page is showing."""
+        tool_id = tool_id.strip()
+        if tool_id not in self._pending_tools:
+            return False
+        self._pending_tools.discard(tool_id)
+        from core.security.confirmation import ConfirmationChoice, get_action_guard
+
+        guard = get_action_guard(getattr(self.hooks, "_profile", None))
+        if guard is None:
+            return False
+        choice = ConfirmationChoice.ALLOW_ONCE if allow else ConfirmationChoice.DENY
+        return guard.resolve_confirmation(tool_id, choice)
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def ensure_started(self) -> None:
+        """Keep the microphone loop alive across browser reconnects."""
+        if self._closed:
+            return
+        if self._worker is not None and not self._worker.done():
+            return
+        self._worker = asyncio.create_task(self._loop(), name="holix-voice-session")
+
+    def subscribe(self) -> asyncio.Queue[VoiceEvent | None]:
+        with self._fanout:
+            queue: asyncio.Queue[VoiceEvent | None] = asyncio.Queue()
+            self._subscribers.append(queue)
+            return queue
+
+    def attach(self) -> tuple[asyncio.Queue[VoiceEvent | None], list[VoiceEvent]]:
+        """Join this dialogue and take the history in the same step.
+
+        An event cannot land in both the snapshot and the live queue.
+        """
+        with self._fanout:
+            queue: asyncio.Queue[VoiceEvent | None] = asyncio.Queue()
+            self._subscribers.append(queue)
+            return queue, self._replay_unlocked()
+
+    def unsubscribe(self, queue: asyncio.Queue[VoiceEvent | None]) -> None:
+        with self._fanout:
+            self._subscribers = [item for item in self._subscribers if item is not queue]
+
+    def detach(self, queue: asyncio.Queue[VoiceEvent | None]) -> None:
+        """Drop one browser. The turn and its tools keep running."""
+        self.unsubscribe(queue)
+        self.save_story()
+
+    def replay(self) -> list[VoiceEvent]:
+        """Chat, pictures, and a tool that is still waiting for this user."""
+        with self._fanout:
+            return self._replay_unlocked()
+
+    def _replay_unlocked(self) -> list[VoiceEvent]:
+        """Chat and a waiting tool. Old thinking states stay out of the replay."""
+        items = [VoiceEvent(type="replay")]
+        mode = ""
+        for event in self._story:
+            if event.type in {"transcript", "agent", "media"}:
+                items.append(event)
+            elif event.type == "cue" and event.state == "mode" and event.text:
+                mode = event.text
+        for tool_id in list(self._pending_tools):
+            event = self._tool_events.get(tool_id)
+            if event is not None:
+                items.append(event)
+        items.append(VoiceEvent(type="replay", final=True))
+        if mode:
+            items.append(VoiceEvent(type="cue", text=mode, state="mode"))
+        items.append(VoiceEvent(type="state", state=self.state or "listening"))
+        return items
+
+    def load_story(self) -> None:
+        path = self._story_path
+        if path is None or not getattr(path, "is_file", lambda: False)():
+            return
+        try:
+            rows = __import__("json").loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(rows, list):
+            return
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            kind = str(row.get("type") or "")
+            if kind not in {"transcript", "agent", "media"}:
+                continue
+            self._append_story(
+                VoiceEvent(
+                    type=kind,
+                    text=str(row.get("text") or ""),
+                    final=bool(row.get("final")),
+                    state=str(row.get("state") or ""),
+                    tool_name=str(row.get("name") or ""),
+                )
+            )
+
+    def save_story(self) -> None:
+        path = self._story_path
+        if path is None:
+            return
+        rows = []
+        for event in self._story:
+            if event.type not in {"transcript", "agent", "media"}:
+                continue
+            rows.append(
+                {
+                    "type": event.type,
+                    "text": event.text,
+                    "final": event.final,
+                    "state": event.state,
+                    "name": event.tool_name,
+                }
+            )
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(
+                __import__("json").dumps(rows[-200:], ensure_ascii=False),
+                encoding="utf-8",
+            )
+            temporary.replace(path)
+        except OSError:
+            logger.debug("Could not save the voice dialogue", exc_info=True)
+
+    def close(self) -> None:
+        with self._fanout:
+            if self._closed:
+                return
+            self._closed = True
+            subscribers = list(self._subscribers)
+            self._subscribers.clear()
+        self._unwatch_media()
+        self._unwatch_tools()
+        self._deny_pending_tools()
+        if self._stop_listen is not None and not self._stop_listen.done():
+            self._stop_listen.cancel()
+        self._cancel.set()
+        if self._turn is not None and not self._turn.done():
+            self._turn.cancel()
+        self._fail_devices("Диалог закрыт.")
+        self.save_story()
+        for queue in subscribers:
+            queue.put_nowait(None)
+        self._audio.put_nowait(None)
+        self._events.put_nowait(None)
+
+    def _watch_tools(self) -> None:
+        if not getattr(self.hooks, "confirm_tools", False):
+            return
+        agent = getattr(self.hooks, "_agent", None)
+        bus = getattr(agent, "events", None)
+        if bus is None or not hasattr(bus, "subscribe"):
+            return
+
+        def on_event(event: object) -> None:
+            from core.security.confirmation_events import ConfirmationRequestEvent
+
+            if not isinstance(event, ConfirmationRequestEvent):
+                return
+            if event.conversation_id != self.conversation_id:
+                return
+            if not (event.metadata or {}).get("voice_ui"):
+                return
+            self._pending_tools.add(event.confirmation_id)
+            self._emit_now(
+                VoiceEvent(
+                    type="tool",
+                    text=(event.reason or "").strip(),
+                    tool_id=event.confirmation_id,
+                    tool_name=(event.tool_name or "tool").strip() or "tool",
+                    tool_args=_tool_args_preview(event.arguments),
+                )
+            )
+
+        self._tool_listener = on_event
+        bus.subscribe(on_event)
+
+    def _watch_media(self) -> None:
+        """Show a generated image or video when its background task finishes."""
+        from core.runtime.agent_tasks import register_agent_task_listener
+
+        def on_task(task: object) -> None:
+            self._show_task_media(task)
+
+        self._media_listener = on_task
+        register_agent_task_listener(on_task)
+
+    def _unwatch_media(self) -> None:
+        listener = self._media_listener
+        self._media_listener = None
+        if listener is None:
+            return
+        from core.runtime.agent_tasks import unregister_agent_task_listener
+
+        unregister_agent_task_listener(listener)
+
+    def _show_task_media(self, task: object) -> None:
+        if self._closed:
+            return
+        profile = str(getattr(self.hooks, "_profile", "") or "")
+        if str(getattr(task, "profile", "") or "") != profile:
+            return
+        if str(getattr(task, "conversation_id", "") or "") != self.conversation_id:
+            return
+        self._show_saved(str(getattr(task, "output", "") or ""))
+
+    def _show_saved(self, body: str) -> None:
+        from core.voice.media_shelf import saved_media, shelf
+
+        root = self._media_root()
+        if root is None:
+            return
+        for _kind, path in saved_media(body):
+            published = shelf.publish(path, root=root)
+            if published is None:
+                continue
+            token, kind = published
+            if token in self._shown_media:
+                continue
+            self._shown_media.add(token)
+            self._emit_now(
+                VoiceEvent(
+                    type="media",
+                    text=token,
+                    state=kind,
+                    tool_name=path.name,
+                )
+            )
+
+    def _media_root(self) -> object:
+        agent = getattr(self.hooks, "_agent", None)
+        config = getattr(agent, "config", None)
+        root = getattr(config, "workspace_root", None) if config is not None else None
+        if not root:
+            return None
+        from pathlib import Path
+
+        return Path(str(root))
+
+    def _unwatch_tools(self) -> None:
+        listener = self._tool_listener
+        self._tool_listener = None
+        if listener is None:
+            return
+        agent = getattr(self.hooks, "_agent", None)
+        bus = getattr(agent, "events", None)
+        if bus is not None and hasattr(bus, "unsubscribe"):
+            bus.unsubscribe(listener)
+
+    def _deny_pending_tools(self) -> None:
+        ids = list(self._pending_tools)
+        self._pending_tools.clear()
+        if not ids:
+            return
+        from core.security.confirmation import ConfirmationChoice, get_action_guard
+
+        guard = get_action_guard(getattr(self.hooks, "_profile", None))
+        if guard is None:
+            return
+        for tool_id in ids:
+            guard.resolve_confirmation(tool_id, ConfirmationChoice.DENY)
+
+    def _playing(self) -> bool:
+        """True while a clip already sent to the caller is still sounding."""
+        return time.monotonic() < self._audible_until
+
+    def _mark_audible(self, pcm: bytes) -> None:
+        if not pcm or self.output_rate <= 0:
+            return
+        seconds = len(pcm) / (2 * self.output_rate)
+        now = time.monotonic()
+        self._audible_until = max(self._audible_until, now) + seconds
+
+    async def interrupt(self) -> None:
+        """Stop the current turn. The button is explicit, including during a tool."""
+        self._audible_until = 0.0
+        await self._barge(reset_detector=True)
+
+    async def request_device(self, action: str, args: dict[str, str] | None = None) -> str:
+        """Ask the connected Holix app to use the phone or the Mac."""
+        import json
+        import uuid
+
+        if self._closed:
+            return "Диалог уже закрыт."
+        with self._fanout:
+            connected = bool(self._subscribers) or self._event_consumers > 0
+        if not connected:
+            return "Приложение диалога не подключено."
+        request_id = uuid.uuid4().hex[:12]
+        future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        self._device_wait[request_id] = future
+        await self._emit(
+            VoiceEvent(
+                type="device",
+                text=action,
+                tool_id=request_id,
+                tool_args=json.dumps(args or {}, ensure_ascii=False),
+            )
+        )
+        try:
+            return await asyncio.wait_for(future, timeout=45)
+        except TimeoutError:
+            return "Устройство не ответило."
+        finally:
+            self._device_wait.pop(request_id, None)
+
+    def resolve_device(self, request_id: str, ok: bool, text: str) -> None:
+        """Finish a device request with the app's answer."""
+        future = self._device_wait.get(request_id.strip())
+        if future is None or future.done():
+            return
+        cleaned = (text or "").strip()[:4000]
+        if ok:
+            future.set_result(cleaned or "Готово.")
+        else:
+            future.set_result(cleaned or "Устройство отказало.")
+
+    def _fail_devices(self, text: str) -> None:
+        waiting = list(self._device_wait.values())
+        self._device_wait.clear()
+        for future in waiting:
+            if not future.done():
+                future.set_result(text)
+
+    async def events(self) -> AsyncIterator[VoiceEvent]:
+        """One phone call. The browser uses subscribe and stays open on refresh."""
+        self._event_consumers += 1
+        self.ensure_started()
+        try:
+            while True:
+                event = await self._events.get()
+                if event is None:
+                    break
+                yield event
+        finally:
+            self._event_consumers -= 1
+            worker = self._worker
+            self.close()
+            if worker is not None and not worker.done():
+                worker.cancel()
+                try:
+                    await worker
+                except asyncio.CancelledError:
+                    pass
+
+    def _append_story(self, event: VoiceEvent) -> None:
+        """Keep one bubble per reply. Spoken pieces of the same answer join."""
+        if (
+            event.type == "agent"
+            and self._story
+            and self._story[-1].type == "agent"
+            and not self._story[-1].final
+        ):
+            previous = self._story[-1]
+            self._story[-1] = VoiceEvent(
+                type="agent",
+                text=previous.text + event.text,
+                final=event.final,
+            )
+            return
+        self._story.append(event)
+        if len(self._story) > 400:
+            self._story = self._story[-400:]
+
+    def _remember(self, event: VoiceEvent) -> None:
+        if event.type == "tool" and event.tool_id:
+            self._tool_events[event.tool_id] = event
+            return
+        if event.type not in {"transcript", "agent", "media", "cue"}:
+            return
+        self._append_story(event)
+        if event.type in {"transcript", "media"} or (event.type == "agent" and event.final):
+            self.save_story()
+
+    def _emit_now(self, event: VoiceEvent) -> None:
+        with self._fanout:
+            if self._closed:
+                return
+            self._remember(event)
+            subscribers = list(self._subscribers)
+            # A phone call reads ``_events``. A browser reads its own queue.
+            # Audio for a tab that is gone is dropped: the story keeps the words.
+            mirror = bool(self._event_consumers) or (
+                not subscribers and event.type not in {"audio", "level"}
+            )
+        for queue in subscribers:
+            queue.put_nowait(event)
+        if mirror:
+            self._events.put_nowait(event)
+
+    async def _emit(self, event: VoiceEvent) -> None:
+        self._emit_now(event)
+
+    def _arm_tool(self, cue: VoiceCue) -> None:
+        """Count tools that are actually running. Voice cannot cut those."""
+        if cue.kind != "tool":
+            return
+        if cue.value == "run":
+            self._tools_running += 1
+        elif cue.value == "done":
+            self._tools_running = max(0, self._tools_running - 1)
+
+    async def _barge(self, *, reset_detector: bool) -> None:
+        self._tools_running = 0
+        self._cancel.set()
+        self._deny_pending_tools()
+        if self._turn is not None and not self._turn.done():
+            self._turn.cancel()
+        self._cancel = asyncio.Event()
+        if reset_detector:
+            self.detector.reset()
+        self._audible_until = 0.0
+        self.state = "listening"
+        await self._emit(VoiceEvent(type="barge_in"))
+        await self._emit(VoiceEvent(type="state", state="listening"))
+
+    def _listen_for_stop(self, pcm: bytes) -> None:
+        """Transcribe a phrase said during a tool and cancel on a stop word."""
+        if len(pcm) > self.sample_rate * 2 * 4:
+            return
+        turn = self._turn
+        if turn is None or turn.done():
+            return
+        if self._stop_listen is not None and not self._stop_listen.done():
+            self._stop_listen.cancel()
+        self._stop_listen = asyncio.create_task(
+            self._stop_listen_body(pcm, turn),
+            name="holix-voice-stop",
+        )
+
+    async def _caller_allowed(self, pcm: bytes) -> bool:
+        speaker = self.speaker
+        if speaker is None or not speaker.enrolled():
+            return True
+        try:
+            return await asyncio.to_thread(speaker.accepts, pcm, self.sample_rate)
+        except Exception:
+            logger.debug("speaker check failed", exc_info=True)
+            return False
+
+    async def _reject_voice(self) -> None:
+        """Tell the page the voice is not the remembered one. Leave a live turn alone."""
+        busy = self._turn is not None and not self._turn.done()
+        if not busy:
+            self.state = "listening"
+            await self._emit(VoiceEvent(type="state", state="listening"))
+        await self._emit(VoiceEvent(type="trace", text=_STRANGER))
+
+    async def _stop_listen_body(self, pcm: bytes, turn: asyncio.Task[None]) -> None:
+        if not await self._caller_allowed(pcm):
+            if self._closed or self._turn is not turn or turn.done():
+                return
+            await self._reject_voice()
+            return
+        try:
+            text = (await self.hooks.transcribe(pcm, self.sample_rate)).strip()
+        except Exception:
+            logger.debug("Stop phrase was not transcribed", exc_info=True)
+            return
+        if self._closed or self._turn is not turn or turn.done():
+            return
+        from core.voice.stop import is_stop_command
+
+        if not is_stop_command(text):
+            return
+        logger.info("voice stop command")
+        await self._barge(reset_detector=True)
+
+    def _begin_turn(self, pcm: bytes, *, text: str | None = None) -> None:
+        self._cancel.set()
+        if self._turn is not None and not self._turn.done():
+            self._turn.cancel()
+        self._cancel = asyncio.Event()
+        cancel = self._cancel
+        self._turn = asyncio.create_task(
+            self._turn_body(pcm, cancel, text=text),
+            name="holix-voice-turn",
+        )
+
+    async def _loop(self) -> None:
+        await self._emit(VoiceEvent(type="state", state="listening"))
+        while not self._closed:
+            pcm = await self._audio.get()
+            if pcm is None or self._closed:
+                break
+            # A real voice cuts the agent while it thinks or speaks.
+            # The only hold is a tool that is still running: then only a
+            # stop word cancels. Room noise never counts as a voice.
+            turn_busy = self._turn is not None and not self._turn.done()
+            if self._tools_running > 0:
+                self._hold_mic = True
+                for kind, utterance in self.detector.feed(pcm, interrupt=True):
+                    if kind == "end" and utterance:
+                        self._listen_for_stop(utterance)
+            elif turn_busy or self._playing() or self.state == "speaking":
+                self._hold_mic = False
+                for kind, utterance in self.detector.feed(pcm, interrupt=True):
+                    if kind == "start":
+                        await self._barge(reset_detector=False)
+                        self.state = "hearing"
+                        logger.info("voice barge rms=%.0f", self.detector.last_rms)
+                        await self._emit(VoiceEvent(type="state", state="hearing"))
+                    elif kind == "end" and utterance:
+                        logger.info("voice utterance bytes=%s", len(utterance))
+                        if not await self._caller_allowed(utterance):
+                            await self._reject_voice()
+                            continue
+                        self._begin_turn(utterance)
+            else:
+                self._hold_mic = False
+                for kind, utterance in self.detector.feed(pcm, interrupt=False):
+                    if kind == "start":
+                        self.state = "hearing"
+                        logger.info("voice speech start rms=%.0f", self.detector.last_rms)
+                        await self._emit(VoiceEvent(type="state", state="hearing"))
+                    elif kind == "end" and utterance:
+                        logger.info("voice utterance bytes=%s", len(utterance))
+                        if not await self._caller_allowed(utterance):
+                            await self._reject_voice()
+                            continue
+                        self._begin_turn(utterance)
+            self._level_frames += 1
+            if self._level_frames >= 5:
+                self._level_frames = 0
+                await self._emit(VoiceEvent(type="level", text=str(int(self.detector.last_rms))))
+        self._events.put_nowait(None)
+
+    async def _turn_body(
+        self,
+        pcm: bytes,
+        cancel: asyncio.Event,
+        *,
+        text: str | None = None,
+    ) -> None:
+        from core.voice.session_scope import bind_voice_session, reset_voice_session
+
+        scope = bind_voice_session(self)
+        try:
+            self.state = "thinking"
+            await self._emit(VoiceEvent(type="state", state="thinking"))
+            if text is None:
+                await self._emit(VoiceEvent(type="trace", text="Распознаю речь…"))
+                text = (await self.hooks.transcribe(pcm, self.sample_rate)).strip()
+            if cancel.is_set() or self._closed:
+                return
+            if not text:
+                await self._emit(
+                    VoiceEvent(type="trace", text="Речь не разобрал. Скажите ещё раз, чуть громче.")
+                )
+                self.state = "listening"
+                await self._emit(VoiceEvent(type="state", state="listening"))
+                return
+            await self._emit(VoiceEvent(type="transcript", text=text, final=True))
+            from core.voice.speech import plain_speech, split_for_voice
+
+            pending = ""
+            async for delta in self.hooks.reply(text, self.conversation_id, cancel):
+                if cancel.is_set() or self._closed:
+                    return
+                if isinstance(delta, VoiceCue):
+                    self._arm_tool(delta)
+                    await self._emit(
+                        VoiceEvent(
+                            type="cue",
+                            text=delta.value,
+                            state=delta.kind,
+                            tool_name=delta.name,
+                        )
+                    )
+                    continue
+                if isinstance(delta, VoiceNote):
+                    note = delta.text.strip()
+                    if note:
+                        await self._emit(VoiceEvent(type="trace", text=note))
+                    continue
+                pending += delta
+                display, speech, pending = split_for_voice(pending)
+                while display and not cancel.is_set():
+                    await self._emit(VoiceEvent(type="agent", text=display, final=False))
+                    if speech:
+                        await self._speak(speech, cancel)
+                    display, speech, pending = split_for_voice(pending)
+            if cancel.is_set() or self._closed:
+                return
+            if pending.strip():
+                await self._emit(VoiceEvent(type="agent", text=pending, final=False))
+                speech = plain_speech(pending)
+                if speech:
+                    await self._speak(speech, cancel)
+            if cancel.is_set() or self._closed:
+                return
+            await self._emit(VoiceEvent(type="agent", text="", final=True))
+            self.state = "listening"
+            await self._emit(VoiceEvent(type="state", state="listening"))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception("voice turn failed")
+            if not cancel.is_set() and not self._closed:
+                await self._emit(VoiceEvent(type="error", text=str(exc)))
+                self.state = "listening"
+                await self._emit(VoiceEvent(type="state", state="listening"))
+        finally:
+            reset_voice_session(scope)
+            if self._turn is asyncio.current_task():
+                self._tools_running = 0
+
+    async def _speak(self, text: str, cancel: asyncio.Event) -> None:
+        if not self._playing() and self.state != "thinking":
+            self.state = "thinking"
+            await self._emit(VoiceEvent(type="state", state="thinking"))
+        async for chunk in self.hooks.synthesize(text, self.output_rate, cancel):
+            if cancel.is_set() or self._closed or not chunk:
+                return
+            # One clip per sentence. Interrupt is allowed only after this
+            # buffer is on its way to the speaker.
+            self._mark_audible(chunk)
+            if self.state != "speaking":
+                self.state = "speaking"
+                await self._emit(VoiceEvent(type="state", state="speaking"))
+            await self._emit(VoiceEvent(type="audio", pcm=chunk))

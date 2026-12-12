@@ -63,11 +63,14 @@ async def run_holix(
             from core.agent_events import ModelAutoSelectEvent
             from core.decision.model_select import apply_model_auto_select
 
-            chosen_model = await apply_model_auto_select(
-                agent,
-                user_input,
-                resume=bool(state_overrides),
-            )
+            # Dialogue is one fast reply. Do not spend a turn choosing a model.
+            chosen_model = None
+            if mode != "chat":
+                chosen_model = await apply_model_auto_select(
+                    agent,
+                    user_input,
+                    resume=bool(state_overrides),
+                )
             if chosen_model:
                 picked = ModelAutoSelectEvent(
                     conversation_id=conversation_id,
