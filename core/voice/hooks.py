@@ -204,13 +204,13 @@ def _tts_url(base: str) -> str:
 
 
 async def _transcribe_subprocess(path: str) -> str:
-    """Run ``python -m core.voice.stt_proc`` and return its stdout."""
+    """Run speech recognition in another interpreter and return its stdout."""
     import sys
 
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
-        "core.voice.stt_proc",
+        "integrations.telegram.stt_proc",
         path,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

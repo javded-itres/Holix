@@ -448,7 +448,7 @@ def test_stt_proc_prints_transcript(monkeypatch, tmp_path, capsys) -> None:
         "integrations.telegram.voice_handler.VoiceTranscriber",
         _Transcriber,
     )
-    from core.voice.stt_proc import main
+    from integrations.telegram.stt_proc import main
 
     assert main([str(wav)]) == 0
     assert capsys.readouterr().out == "привет"

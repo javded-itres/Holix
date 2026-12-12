@@ -86,6 +86,7 @@ async def test_chat_node_replies_once_without_tools() -> None:
 @pytest.mark.asyncio
 async def test_voice_reply_requests_chat_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     from core.voice.hooks import AgentVoiceHooks
+    from core.voice.live import VoiceCue
 
     seen: dict[str, object] = {}
 
@@ -98,12 +99,14 @@ async def test_voice_reply_requests_chat_mode(monkeypatch: pytest.MonkeyPatch) -
     hooks = AgentVoiceHooks(object(), profile="default")
     pieces = [piece async for piece in hooks.reply("привет", "voice", asyncio.Event())]
     assert seen["mode"] == "chat"
-    assert pieces == ["Да."]
+    assert pieces[0] == VoiceCue(kind="mode", value="chat")
+    assert pieces[1:] == ["Да."]
 
 
 @pytest.mark.asyncio
 async def test_voice_reply_uses_react_for_an_action(monkeypatch: pytest.MonkeyPatch) -> None:
     from core.voice.hooks import AgentVoiceHooks
+    from core.voice.live import VoiceCue
 
     seen: dict[str, object] = {}
 
@@ -122,7 +125,8 @@ async def test_voice_reply_uses_react_for_an_action(monkeypatch: pytest.MonkeyPa
     hooks = AgentVoiceHooks(object(), profile="default")
     pieces = [piece async for piece in hooks.reply("создай файл", "voice", asyncio.Event())]
     assert seen["mode"] == "react"
-    assert pieces == ["Файл создан."]
+    assert pieces[0] == VoiceCue(kind="mode", value="react")
+    assert pieces[1:] == ["Файл создан."]
 
 
 def test_voice_mode_parser_and_fallback() -> None:

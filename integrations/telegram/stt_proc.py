@@ -3,8 +3,8 @@
 The gateway process already runs Chroma's native threads. Loading
 faster-whisper there pulls in CTranslate2 and onnxruntime, and Chroma
 then segfaults as soon as the caller speaks. This module is started
-with ``python -m core.voice.stt_proc WAV`` so those libraries stay
-out of the gateway.
+with ``python -m integrations.telegram.stt_proc WAV`` so those libraries
+stay out of the gateway.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ def main(argv: list[str] | None = None) -> int:
     """Transcribe one audio file and write the text to stdout."""
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) != 1:
-        print("usage: python -m core.voice.stt_proc WAV", file=sys.stderr)
+        print("usage: python -m integrations.telegram.stt_proc WAV", file=sys.stderr)
         return 2
     os.environ["HOLIX_COMPANION_PROCESS"] = "1"
     path = args[0]
