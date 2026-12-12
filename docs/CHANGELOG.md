@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- **Voice screen** — the conversation page is the package [holix-voice-ui](https://github.com/javded-itres/holix-voice-ui). Holix installs it and `holix voice` still serves the page. HolixDialogue stays the native app project.
+- **Voice screen** — the conversation page is the public package [holix-voice-ui](https://github.com/javded-itres/holix-voice-ui) at tag `v0.1.0`. `uv sync` installs it, and `holix voice` serves the page. HolixDialogue stays the native app project.
 
 ## 1.1.24 — 2026-12-12
 

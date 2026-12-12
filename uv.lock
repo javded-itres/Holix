@@ -1071,7 +1071,6 @@ dependencies = [
     { name = "dishka" },
     { name = "fastapi" },
     { name = "holix-sdk" },
-    { name = "holix-voice-ui" },
     { name = "httpx" },
     { name = "langchain-core" },
     { name = "langgraph" },
@@ -1161,6 +1160,9 @@ nuitka = [
     { name = "ordered-set" },
     { name = "zstandard" },
 ]
+voice-ui = [
+    { name = "holix-voice-ui" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -1178,7 +1180,6 @@ requires-dist = [
     { name = "faster-whisper", marker = "extra == 'voice'", specifier = ">=1.1.0" },
     { name = "holix-extension-demo", marker = "extra == 'demo'", editable = "packages/holix-extension-demo" },
     { name = "holix-sdk", specifier = "==0.1.0" },
-    { name = "holix-voice-ui", git = "https://github.com/javded-itres/holix-voice-ui?tag=v0.1.0" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "jedi", marker = "extra == 'all'", specifier = ">=0.19.0" },
     { name = "jedi", marker = "extra == 'lsp'", specifier = ">=0.19.0" },
@@ -1240,6 +1241,7 @@ nuitka = [
     { name = "ordered-set", specifier = ">=4.1" },
     { name = "zstandard", specifier = ">=0.22" },
 ]
+voice-ui = [{ name = "holix-voice-ui", git = "https://github.com/javded-itres/holix-voice-ui?tag=v0.1.0" }]
 
 [[package]]
 name = "holix-extension-demo"

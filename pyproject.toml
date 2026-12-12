@@ -53,7 +53,6 @@ dependencies = [
     "argon2-cffi>=25.1.0",
     "holix-sdk==0.1.0",
     "httpx>=0.27.0",
-    "holix-voice-ui>=0.1.0",
 ]
 
 [project.optional-dependencies]
@@ -124,6 +123,9 @@ dev = [
     "build>=1.2.0",
     "twine>=6.0.0",
 ]
+# Conversation page. Installed with the Holix checkout from GitHub.
+# Not a wheel dependency: the package is not on PyPI.
+voice-ui = ["holix-voice-ui>=0.1.0"]
 # Compiler only. Not a runtime dependency of the Holix wheel.
 #   uv sync --group nuitka --extra telegram --extra max
 #   uv run python scripts/nuitka/build.py
@@ -137,7 +139,7 @@ nuitka = [
 
 [tool.uv]
 package = true
-default-groups = ["dev"]
+default-groups = ["dev", "voice-ui"]
 # Editable installs may skip console scripts; force reinstall so `uv run holix` works.
 reinstall-package = ["Holix"]
 
