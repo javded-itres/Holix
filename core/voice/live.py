@@ -410,6 +410,19 @@ class LiveVoiceSession:
         except OSError:
             logger.debug("Could not save the voice dialogue", exc_info=True)
 
+    def discard_story(self) -> None:
+        """Erase the saved dialogue. The next connection starts empty."""
+        with self._fanout:
+            self._story.clear()
+        path = self._story_path
+        self.close()
+        if path is None:
+            return
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.debug("Could not remove the voice dialogue", exc_info=True)
+
     def close(self) -> None:
         with self._fanout:
             if self._closed:

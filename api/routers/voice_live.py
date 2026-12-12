@@ -339,6 +339,11 @@ async def voice_live(ws: WebSocket) -> None:
                 rooms.drop(profile, user)
                 session.close()
                 return
+            elif kind == "new":
+                ended = True
+                rooms.drop(profile, user)
+                session.discard_story()
+                return
 
     reader = __import__("asyncio").create_task(inbound(), name="holix-voice-in")
     try:
