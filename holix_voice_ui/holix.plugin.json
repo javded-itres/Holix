@@ -1,0 +1,8 @@
+{
+  "id": "voice_ui",
+  "version": "0.1.0",
+  "requires": { "holix": ">=1.1.0", "holix_sdk": ">=0.1.0" },
+  "description": "Jarvis-style conversation page. Started with `holix voice`, not with the gateway.",
+  "capabilities": ["cli"],
+  "permissions": ["network"]
+}

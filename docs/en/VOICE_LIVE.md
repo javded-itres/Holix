@@ -8,15 +8,15 @@ The gateway must be running (`holix gateway start`). Speech recognition is the T
 
 ## Browser
 
-The conversation screen is the sibling project `HolixDialogue` (`web`, `iOS`, `macOS`, `android`). `gateway start` does not launch it. Serve the page from that project:
+The conversation screen is a separate extension. `gateway start` does not launch it:
 
 ```bash
-python3 web/server.py --gateway http://127.0.0.1:8000 --profile default
+holix -p default voice
 ```
 
-Open the URL the command prints (default `http://127.0.0.1:8094`). The page calls the gateway at `ws://127.0.0.1:8000/v1/voice/live` and names the profile. That name is shown under the title.
+Open the URL the command prints (default `http://127.0.0.1:8094`). The page calls the gateway at `ws://127.0.0.1:8000/v1/voice/live` and names the profile from `-p`. That name is shown under the title. Another gateway: `holix -p default voice --gateway http://127.0.0.1:8000`.
 
-Web, Mac, iPhone, and Android show the same core, halo, and dialogue. The first app window asks for the profile and key, then stores the key in the dialogue settings. After that the gateway, profile, key, and device permissions (call, text, camera, photo, contacts, location, notification) live in Settings. During a live dialogue the agent uses the same actions through `device_action`. On a phone the gateway address is the computer's LAN address.
+Web, Mac, and iPhone live in the sibling project `HolixDialogue` (`web`, `iOS`, `macOS`). They show the same core, halo, and dialogue. Serve the page with `python3 web/server.py`. The first app window asks for the profile and key, then stores the key in the dialogue settings. After that the gateway, profile, key, and device permissions (call, text, camera, photo, contacts, location, notification) live in Settings. During a live dialogue the agent uses the same actions through `device_action`. On an iPhone the gateway address is the computer's LAN address.
 
 Start the call, allow the microphone, and talk. The interrupt button stops the turn at once, including while the agent is thinking or speaking. Your voice does the same. While a tool is running, speech does not cut the turn: say stop, остановить, прекрати, or закончи, or press Interrupt.
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Voice screen** — the `holix_voice_ui` extension is part of Holix again. `holix voice` serves the conversation page. HolixDialogue stays the native app project.
+
 ## 1.1.24 — 2026-12-12
 
 ### Added
