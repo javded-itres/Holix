@@ -22,6 +22,7 @@ import re
 import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -606,6 +607,23 @@ class ConfirmationChoice(StrEnum):
 # parallel confirmation keyboard, timeout=none freezes the job forever.
 SUBAGENT_CONFIRMATION_TIMEOUT_S = 300
 
+# A live dialogue turn routes a real confirmation to the page.
+# The decision to ask is the same ActionGuard policy as the main agent.
+_voice_tool_confirm: ContextVar[bool] = ContextVar("holix_voice_tool_confirm", default=False)
+
+
+def voice_tool_confirm_scope(enabled: bool = True):
+    """Mark this task so a required confirmation is shown on the dialogue page."""
+    return _voice_tool_confirm.set(enabled)
+
+
+def reset_voice_tool_confirm(token) -> None:
+    _voice_tool_confirm.reset(token)
+
+
+def voice_tools_need_approval() -> bool:
+    return bool(_voice_tool_confirm.get())
+
 
 def normalize_confirmation_timeout(value: int | float | None, *, default: int = 0) -> int:
     """Seconds to wait for user approval. 0 or negative = no timeout."""
@@ -742,9 +760,7 @@ class ActionGuard:
                     "user confirmation and cannot run unattended."
                 )
 
-        if rule_decision == "allow" and not getattr(
-            tool_instance, "require_user_confirmation", False
-        ):
+        if rule_decision == "allow" and not must_confirm:
             self._log_audit("auto_allowed", assessment, "permission_rule")
             return await execute_fn(**arguments)
 
@@ -903,6 +919,8 @@ class ActionGuard:
                     conversation_id=conversation_id,
                     subagent_name=subagent_name,
                 )
+                if voice_tools_need_approval():
+                    event.metadata["voice_ui"] = True
                 self._event_bus.emit(event)
                 logger.info(f"ActionGuard: emitted ConfirmationRequestEvent (id={confirmation_id})")
 

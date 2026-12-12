@@ -2,6 +2,10 @@
 
 **Community channel:** [t.me/helix_agent](https://t.me/helix_agent) — project news and updates (not the bot you configure below).
 
+## Binary install
+
+When Holix is installed [from the binary](INSTALLATION.md), `holix bootstrap` stores the token and your user id. Then `holix gateway start` starts the gateway and the bot. The secret is written to `~/.holix/profiles/<name>/telegram.env`. The `holix telegram …` commands below are in the PyPI install.
+
 ## Usage guide (`/help`)
 
 `/help` (and `/start`) open a **scenario menu** with inline buttons: getting started, chat, sub-agents, skills, SDD, models, memory, cron, MCP, permissions, files, command list. A button updates that same message; it does not send a new one. **How to work** covers what the agent can do, example tasks, context overflow, and self-checks (`/help how`). A long document is indexed into fragments instead of filling the chat.

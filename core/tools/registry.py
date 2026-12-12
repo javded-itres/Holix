@@ -149,6 +149,9 @@ class ToolRegistry:
         from core.tools.ssh_exec import SshExecTool
 
         self.register(SshExecTool())
+        from core.tools.device_action import DeviceActionTool
+
+        self.register(DeviceActionTool())
         from core.external_cli.platform import launch_supported
 
         if launch_supported():

@@ -1,6 +1,13 @@
 # Первый запуск
 
-Чеклист после [INSTALLATION.md](INSTALLATION.md). Предполагается, что `holix` в PATH (путь A) или запущен Docker (путь B).
+Чеклист после [INSTALLATION.md](INSTALLATION.md). Предполагается, что `holix` в PATH (бинарник или путь A) или запущен Docker (путь B).
+
+Бинарник ставится одной командой и сразу запускает настройку. Затем откройте новый терминал:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/javded-itres/Holix/main/scripts/install-binary.sh | bash
+holix gateway start
+```
 
 ## 1. Проверка установки
 
@@ -29,6 +36,8 @@ holix models setup
 holix models list
 holix config show
 ```
+
+В бинарнике Telegram настраивается в `holix bootstrap` (токен и ваш user id). Бот стартует вместе с `holix gateway start`. Команда `holix telegram setup` относится к установке из PyPI.
 
 ## 3. Выбор интерфейса
 

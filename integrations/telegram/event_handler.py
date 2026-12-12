@@ -182,6 +182,8 @@ class TelegramEventHandler:
                 self._presenter.schedule_edit(force=True)
 
             elif isinstance(event, ConfirmationRequestEvent):
+                if (event.metadata or {}).get("voice_ui"):
+                    return
                 buf.set_thinking(None)
                 # Do not add a "⏸ Confirmation" note here — it produced the
                 # unwanted "· ⏸ Confirmation: write_file" in the transcript.

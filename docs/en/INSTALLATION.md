@@ -1,13 +1,78 @@
 # Installation
 
-Holix requires **Python 3.12+** and installs as the CLI command **`holix`**. Pick one path below.
+Holix installs as the **`holix`** command. Day-to-day use does not need Python: the installer downloads a ready binary. Python 3.12+ is only for a PyPI install and for development.
 
 ## Choose your path
 
 | Path | Best for | Result |
 |------|----------|--------|
-| **A — Local (uv / pipx)** | Daily use, development, TUI, multi-profile on your machine | `holix` on the host; data in `~/.holix/` (or `%LOCALAPPDATA%\Holix\`) |
-| **B — Docker** | Server, Telegram-first, minimal host dependencies | Container with gateway + Telegram + cron in one process |
+| **0 — Binary** | Install the agent and configure it, without Python | `holix` on `~/.local/bin` (Windows: `%LOCALAPPDATA%\Holix\bin`); data in `~/.holix/` |
+| **A — Local (uv / pipx)** | Development, extras (browser, voice, LSP) | `holix` from PyPI; data in `~/.holix/` |
+| **B — Docker** | Server, Telegram-first | Container with gateway + Telegram + cron |
+
+## Path 0 — binary
+
+Published builds: macOS Apple silicon, Linux x64, Windows x64. Python is not required.
+
+macOS and Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/javded-itres/Holix/main/scripts/install-binary.sh | bash
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/javded-itres/Holix/main/scripts/install-binary.ps1 | iex
+```
+
+The installer:
+
+1. Takes the latest `holix-bin-v*` GitHub release.
+2. Installs the program in `~/.local/share/holix` (Windows: `%LOCALAPPDATA%\Holix`).
+3. Puts `holix` on `~/.local/bin` (Windows: `%LOCALAPPDATA%\Holix\bin`) and appends PATH in `~/.zshrc` or `~/.bashrc`.
+4. Runs `holix bootstrap` immediately.
+
+Open a new terminal if `holix` is not found yet. Skip the wizard:
+
+```bash
+HOLIX_SKIP_SETUP=1 curl -fsSL https://raw.githubusercontent.com/javded-itres/Holix/main/scripts/install-binary.sh | bash
+```
+
+```powershell
+$env:HOLIX_SKIP_SETUP = "1"; irm https://raw.githubusercontent.com/javded-itres/Holix/main/scripts/install-binary.ps1 | iex
+```
+
+### What setup asks
+
+`holix bootstrap` asks for:
+
+- the UI language;
+- an LLM address (Ollama or another OpenAI-compatible API), an API key, and a model;
+- optionally Telegram: a token from [@BotFather](https://t.me/BotFather) and your numeric user id, which is stored as the admin.
+
+Change the model later with `holix models setup`. Change the bot token by running `holix bootstrap` again.
+
+The `holix telegram` command (a separate wizard and approving more users) is part of the PyPI install. In the binary, the token and the first admin are set with `holix bootstrap`.
+
+### Start the agent
+
+```bash
+holix version
+holix doctor
+holix gateway start
+holix gateway status
+```
+
+The gateway listens on `127.0.0.1:8000`. When a token is saved, the Telegram bot starts with the gateway: send it `/start`. Stop with `holix gateway stop`.
+
+Data, profiles, and keys stay in `~/.holix/` (on Windows that is also `%USERPROFILE%\.holix`, not the program folder).
+
+The binary is not code-signed. On macOS the installer clears the download quarantine. If the system still blocks the file, allow it in Privacy & Security.
+
+Manual archives: [Holix binary releases](https://github.com/javded-itres/Holix/releases?q=holix-bin-&expanded=true). Each archive contains a `holix/` folder and `holix` or `holix.exe`. Keep the libraries from the archive next to that file. Do not copy the executable alone.
+
+---
 
 After either path, continue with [START_HERE.md](START_HERE.md) for first-run checklist.
 

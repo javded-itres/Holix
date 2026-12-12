@@ -25,6 +25,31 @@ class _FakeClient:
         raise AssertionError("must reuse existing collection")
 
 
+def test_repair_drops_only_the_collection_that_crashes(tmp_path, monkeypatch) -> None:
+    from core.memory.chroma_client import repair_poisoned_collections
+
+    (tmp_path / "chroma.sqlite3").write_bytes(b"x")
+    calls: list[tuple[str, str]] = []
+
+    def _invoke(_directory: Path, action: str, name: str = "") -> tuple[int, str]:
+        calls.append((action, name))
+        if action == "list":
+            return 0, "memory\nltm_semantic\n"
+        if action == "open" and name == "memory":
+            return -11, ""
+        if action == "open":
+            return 0, ""
+        if action == "delete":
+            return 0, ""
+        return 1, ""
+
+    monkeypatch.setattr("core.memory.chroma_client._repair_invoke", _invoke)
+    monkeypatch.setattr("core.memory.chroma_client._foreign_holder_pids", lambda _directory: [])
+    assert repair_poisoned_collections(tmp_path) == ["memory"]
+    assert ("delete", "memory") in calls
+    assert ("delete", "ltm_semantic") not in calls
+
+
 def test_busy_directory_does_not_open_native_client(tmp_path, monkeypatch) -> None:
     created: list[str] = []
 

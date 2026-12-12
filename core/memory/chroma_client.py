@@ -99,6 +99,62 @@ def _acquire_directory_lock(directory: Path) -> int | None:
     return fd
 
 
+def _repair_invoke(directory: Path, action: str, name: str = "") -> tuple[int, str]:
+    """Run one repair action in a child. ``(-1, "")`` when it cannot be started."""
+    import subprocess
+    import sys
+
+    command = [sys.executable, "-m", "core.memory.chroma_repair", action, str(directory)]
+    if name:
+        command.append(name)
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return -1, ""
+    return proc.returncode, proc.stdout or ""
+
+
+def repair_poisoned_collections(directory: Path) -> list[str]:
+    """Delete collections that crash ``get_collection``. Returns their names.
+
+    No-op when another process already has the directory open: a second
+    native client would segfault that process.
+    """
+    import logging
+
+    if not (directory / "chroma.sqlite3").is_file():
+        return []
+    if _foreign_holder_pids(directory):
+        return []
+    code, output = _repair_invoke(directory, "list")
+    if code != 0:
+        return []
+    dropped: list[str] = []
+    logger = logging.getLogger(__name__)
+    for name in [line.strip() for line in output.splitlines() if line.strip()]:
+        open_code, _ = _repair_invoke(directory, "open", name)
+        if open_code == 0:
+            continue
+        logger.error(
+            "Chroma collection %s in %s crashes on open (status %s); recreating it",
+            name,
+            directory,
+            open_code,
+        )
+        delete_code, _ = _repair_invoke(directory, "delete", name)
+        if delete_code == 0:
+            dropped.append(name)
+        else:
+            logger.error("Could not delete broken Chroma collection %s", name)
+    return dropped
+
+
 def get_persistent_client(path: str | Path, **kwargs: Any) -> Any:
     """Return the process singleton PersistentClient for ``path``.
 
@@ -114,6 +170,9 @@ def get_persistent_client(path: str | Path, **kwargs: Any) -> Any:
         if client is not None:
             return client
         directory = Path(key)
+        # Repair before the native client exists in this process. A broken
+        # collection segfaults get_collection and takes the gateway down.
+        repair_poisoned_collections(directory)
         fd = _acquire_directory_lock(directory)
         foreign = _foreign_holder_pids(directory)
         if foreign:

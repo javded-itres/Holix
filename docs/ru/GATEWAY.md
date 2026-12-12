@@ -4,6 +4,8 @@ HTTP API (OpenAI-совместимый), Hermes-compatible surface, Holix Manag
 
 **Полный справочник API:** [GATEWAY_API.md](GATEWAY_API.md) — Hermes mapping, `/api/holix/` management, auth, SaaS curl-примеры.
 
+**Живой голос** (микрофон в браузере и звонок Asterisk, с перебиванием): [VOICE_LIVE.md](VOICE_LIVE.md). Диалог остаётся на шлюзе (`/v1/voice/live`). Экран — соседний проект HolixDialogue.
+
 ## Команды
 
 Команды gateway относятся к **активному профилю**. Для `default` флаг `-p` не нужен:

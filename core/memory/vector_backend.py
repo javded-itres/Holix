@@ -81,12 +81,17 @@ def resolve_vector_backend_name(cfg: Any | None = None) -> str:
         except Exception:
             raw = ""
     name = normalize_vector_backend(raw)
-    # A TUI window must not open the on-disk Chroma index. Several windows
-    # and the gateway share that directory, and the native library segfaults.
-    if name == "chroma" and os.environ.get("HOLIX_TUI_PROCESS") == "1":
+    # On-disk Chroma is a process-wide native client. A second process
+    # (TUI, Telegram, MAX, cron) on the same directory segfaults the gateway.
+    if name == "chroma" and (
+        os.environ.get("HOLIX_TUI_PROCESS") == "1"
+        or os.environ.get("HOLIX_COMPANION_PROCESS") == "1"
+    ):
         global _TUI_CHROMA_SKIP_LOGGED
         if not _TUI_CHROMA_SKIP_LOGGED:
-            logger.info("TUI process uses in-memory vectors; on-disk Chroma stays with the gateway")
+            logger.info(
+                "This process uses in-memory vectors; on-disk Chroma stays with the gateway"
+            )
             _TUI_CHROMA_SKIP_LOGGED = True
         return "memory"
     return name

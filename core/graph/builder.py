@@ -8,6 +8,7 @@ import asyncio
 import logging
 from typing import Any
 
+from core.graph.modes.chat import build_chat_graph
 from core.graph.modes.hybrid import build_hybrid_graph
 from core.graph.modes.plan_execute import build_plan_and_execute_graph
 from core.graph.modes.react import build_react_graph
@@ -16,6 +17,7 @@ from core.persistence import async_checkpointer, create_checkpointer
 logger = logging.getLogger(__name__)
 
 _MODE_BUILDERS = {
+    "chat": build_chat_graph,
     "react": build_react_graph,
     "plan_and_execute": build_plan_and_execute_graph,
     "hybrid": build_hybrid_graph,
@@ -255,8 +257,10 @@ async def run_graph_loop(
     initial_state["execution_mode"] = execution_mode
 
     cfg = getattr(agent, "config", None)
+    # Dialogue must not resume a ReAct checkpoint from the same conversation id.
     use_persistent = bool(
-        cfg
+        execution_mode != "chat"
+        and cfg
         and getattr(cfg, "use_langgraph", True)
         and getattr(cfg, "langgraph_checkpoint_db_path", None)
     )
@@ -272,6 +276,7 @@ async def run_graph_loop(
     from core.profile.soul import profile_name_from_agent
 
     mode_label = {
+        "chat": "Chat",
         "react": "ReAct",
         "plan_and_execute": "Plan & Execute",
         "hybrid": "Hybrid",

@@ -21,6 +21,18 @@ from core.llm.tool_calls import (
 )
 
 
+def test_extract_execute_command_tag() -> None:
+    text = 'Ищу файл.<execute command="ls -la"/>'
+    calls = extract_textual_tool_calls(text)
+    assert len(calls) == 1
+    assert calls[0]["function"]["name"] == "run_terminal_command"
+    assert json.loads(calls[0]["function"]["arguments"])["command"] == "ls -la"
+    assert looks_like_leaked_tool_markup(text)
+    assert strip_tool_call_markup(text) == "Ищу файл."
+    tools = [{"type": "function", "function": {"name": "read_file"}}]
+    assert extract_textual_tool_calls(text, tools=tools) == []
+
+
 def test_extract_hermes_json_block() -> None:
     text = (
         "Проверяю активные изменения.\n"

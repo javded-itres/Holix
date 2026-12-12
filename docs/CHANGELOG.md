@@ -2,9 +2,22 @@
 
 ## Unreleased
 
+## 1.1.24 — 2026-12-12
+
 ### Added
 
 - **Chat channels** — a package can connect Slack, Discord, or another network without editing Holix core. Entry point `holix.channels` or host method `register_channels`. Built-in transports are HTTP, SSE, WebSocket, and gRPC (`grpcio` when the channel opens a port). Slash commands and agent tools, including `send_chat_files`, are the shared host ones. Public types live in `holix_sdk.channels` (`holix-sdk` 0.1.1). Reference package: `packages/holix-channel-demo`. See `docs/en/CHANNELS.md` and `docs/ru/CHANNELS.md`.
+- **Standalone binary** — macOS, Linux, and Windows builds install `holix` without Python. `scripts/install-binary.sh` and `scripts/install-binary.ps1` download the archive. Gateway and Telegram re-exec the same binary. The binary release tag is `holix-bin-vX.Y.Z` and does not publish to PyPI.
+- **Live voice** — `POST` WebSocket `/v1/voice/live` keeps one dialogue for the browser page and an Asterisk AudioSocket call. The turn starts in chat mode and switches to tools on a command. Speech interrupts the agent except while a tool is running. The screen is the sibling project HolixDialogue. See `docs/en/VOICE_LIVE.md` and `docs/ru/VOICE_LIVE.md`.
+- **Device actions** — during a live dialogue the agent calls the connected phone or Mac with `device_action` (call, message, camera, photo, contacts, location, notification).
+
+### Fixed
+
+- **Companion memory** — cron, Telegram, MAX, and speech processes set `HOLIX_COMPANION_PROCESS` and do not open the gateway Chroma database.
+
+### Tests
+
+- Voice live, chat mode, device actions, speaker lock, and settings.
 
 ## 1.1.23 — 2026-12-02
 
