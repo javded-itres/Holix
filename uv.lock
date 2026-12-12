@@ -1071,6 +1071,7 @@ dependencies = [
     { name = "dishka" },
     { name = "fastapi" },
     { name = "holix-sdk" },
+    { name = "holix-voice-ui" },
     { name = "httpx" },
     { name = "langchain-core" },
     { name = "langgraph" },
@@ -1177,6 +1178,7 @@ requires-dist = [
     { name = "faster-whisper", marker = "extra == 'voice'", specifier = ">=1.1.0" },
     { name = "holix-extension-demo", marker = "extra == 'demo'", editable = "packages/holix-extension-demo" },
     { name = "holix-sdk", specifier = "==0.1.0" },
+    { name = "holix-voice-ui", git = "https://github.com/javded-itres/holix-voice-ui?tag=v0.1.0" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "jedi", marker = "extra == 'all'", specifier = ">=0.19.0" },
     { name = "jedi", marker = "extra == 'lsp'", specifier = ">=0.19.0" },
@@ -1264,6 +1266,14 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/5b/95/bccc2d8f62d880f57980552a7f7d16550d662aa78f5860b2a5e297568dad/holix_sdk-0.1.0.tar.gz", hash = "sha256:455c518e52c8c7b43a01cda6412d6d266ae3455d30f9961c71e803461cf938cf", size = 14384, upload-time = "2026-07-12T17:46:08.198Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/3b/db/2f5b1d02d6a95e30f3e2110e3f6a431b410f64ed950e42b05ec941dc4164/holix_sdk-0.1.0-py3-none-any.whl", hash = "sha256:85e134c3334bd34648b1e96e3b0e740b5bb1b3c6700328eeaa2647d1fd20d81b", size = 7976, upload-time = "2026-07-12T17:46:07.185Z" },
+]
+
+[[package]]
+name = "holix-voice-ui"
+version = "0.1.0"
+source = { git = "https://github.com/javded-itres/holix-voice-ui?tag=v0.1.0#d22af361a55f97ee1426e17f9f7634286c43ead8" }
+dependencies = [
+    { name = "typer" },
 ]
 
 [[package]]

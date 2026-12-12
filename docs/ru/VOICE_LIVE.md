@@ -8,7 +8,7 @@
 
 ## Браузер
 
-Экран разговора — отдельное расширение, его не поднимает `gateway start`:
+Экран разговора — расширение [holix-voice-ui](https://github.com/javded-itres/holix-voice-ui). Его не поднимает `gateway start`:
 
 ```bash
 holix -p default voice

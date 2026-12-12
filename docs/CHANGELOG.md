@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- **Voice screen** — the `holix_voice_ui` extension is part of Holix again. `holix voice` serves the conversation page. HolixDialogue stays the native app project.
+- **Voice screen** — the conversation page is the package [holix-voice-ui](https://github.com/javded-itres/holix-voice-ui). Holix installs it and `holix voice` still serves the page. HolixDialogue stays the native app project.
 
 ## 1.1.24 — 2026-12-12
 

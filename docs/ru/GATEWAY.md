@@ -4,7 +4,7 @@ HTTP API (OpenAI-совместимый), Hermes-compatible surface, Holix Manag
 
 **Полный справочник API:** [GATEWAY_API.md](GATEWAY_API.md) — Hermes mapping, `/api/holix/` management, auth, SaaS curl-примеры.
 
-**Живой голос** (микрофон в браузере и звонок Asterisk, с перебиванием): [VOICE_LIVE.md](VOICE_LIVE.md). Диалог остаётся на шлюзе (`/v1/voice/live`). Экран: `holix voice`.
+**Живой голос** (микрофон в браузере и звонок Asterisk, с перебиванием): [VOICE_LIVE.md](VOICE_LIVE.md). Диалог остаётся на шлюзе (`/v1/voice/live`). Экран — расширение [holix-voice-ui](https://github.com/javded-itres/holix-voice-ui) (`holix voice`).
 
 ## Команды
 

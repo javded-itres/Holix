@@ -8,7 +8,7 @@ The gateway must be running (`holix gateway start`). Speech recognition is the T
 
 ## Browser
 
-The conversation screen is a separate extension. `gateway start` does not launch it:
+The conversation screen is the extension [holix-voice-ui](https://github.com/javded-itres/holix-voice-ui). `gateway start` does not launch it:
 
 ```bash
 holix -p default voice

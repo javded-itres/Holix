@@ -9,6 +9,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import holix_voice_ui
 from api.routers.voice_live import router
 from holix_voice_ui.server import VoiceUIServer, profile_name, render_page, with_profile
 
@@ -23,7 +24,7 @@ def test_gateway_keeps_the_dialogue_and_not_the_page() -> None:
 
 
 def test_page_points_at_the_gateway(monkeypatch) -> None:
-    bundled = Path(__file__).resolve().parents[1] / "holix_voice_ui" / "page.html"
+    bundled = Path(holix_voice_ui.__file__).resolve().parent / "page.html"
     monkeypatch.setattr("holix_voice_ui.server.page_file", lambda: bundled)
     html = render_page("http://127.0.0.1:8000/").decode()
     assert "http://127.0.0.1:8000" in html

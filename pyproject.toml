@@ -53,6 +53,7 @@ dependencies = [
     "argon2-cffi>=25.1.0",
     "holix-sdk==0.1.0",
     "httpx>=0.27.0",
+    "holix-voice-ui>=0.1.0",
 ]
 
 [project.optional-dependencies]
@@ -99,7 +100,6 @@ holix = "cli.main:main"
 telegram = "integrations.telegram.extension:get_extension"
 max = "integrations.max.extension:get_extension"
 media = "holix_media.extension:get_extension"
-voice_ui = "holix_voice_ui.extension:get_extension"
 
 [project.entry-points."holix.agent.extensions"]
 media = "holix_media.agent:get_agent_extension"
@@ -143,6 +143,7 @@ reinstall-package = ["Holix"]
 
 [tool.uv.sources]
 holix-extension-demo = { workspace = true }
+holix-voice-ui = { git = "https://github.com/javded-itres/holix-voice-ui", tag = "v0.1.0" }
 
 [tool.uv.workspace]
 members = [
@@ -150,7 +151,7 @@ members = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["cli", "core", "api", "integrations", "holix_media", "holix_voice_ui"]
+packages = ["cli", "core", "api", "integrations", "holix_media"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "config.py" = "config.py"
@@ -163,7 +164,6 @@ include = [
     "/core",
     "/api",
     "/integrations",
-    "/holix_voice_ui",
     "/scripts",
     "/config.py",
     "/README.md",
@@ -245,8 +245,6 @@ include-data-files = [
     ".env.example=.env.example",
     "holix_media/settings.default.yaml=holix_media/settings.default.yaml",
     "holix_media/holix.plugin.json=holix_media/holix.plugin.json",
-    "holix_voice_ui/page.html=holix_voice_ui/page.html",
-    "holix_voice_ui/holix.plugin.json=holix_voice_ui/holix.plugin.json",
 ]
 nofollow-import-to = [
     "tests",
