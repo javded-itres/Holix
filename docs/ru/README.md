@@ -53,6 +53,7 @@
 ### Экосистема расширений
 
 - [holix-sdk](https://github.com/javded-itres/holix-sdk) — отдельный пакет (PyPI: `holix-sdk`)
+- [EXTENSION_CATALOG.md](EXTENSION_CATALOG.md) — готовые расширения: зачем, что умеют, Git и установка
 - [EXTENSIONS.md](EXTENSIONS.md) — создание расширений (пошагово, копия в репозитории holix-sdk)
 - [BUILD_WITHOUT_HOLIX.md](../en/BUILD_WITHOUT_HOLIX.md) · [EXTENSION_GATEWAY.md](../en/EXTENSION_GATEWAY.md)
 

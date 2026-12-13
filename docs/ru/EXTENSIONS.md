@@ -5,6 +5,8 @@
 
 На этой странице: архитектура, типы расширений, permissions, установка, пошаговое создание с **рабочими примерами**, drop-in, sidecar, Telegram/MAX, middleware, CLI и чеклист релиза.
 
+Готовые пакеты, ссылки на Git и команды установки: [каталог расширений](EXTENSION_CATALOG.md).
+
 Связанные разделы: [MCP](MCP.md) · [API Gateway](GATEWAY.md) · [Справочник API](GATEWAY_API.md) · [Telegram](TELEGRAM.md) · [MAX](MAX.md) · [CLI](CLI.md)
 
 ---

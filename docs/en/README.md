@@ -56,6 +56,7 @@ Holix is a self-improving AI agent: memory, skills, MCP, CLI, TUI, API gateway, 
 ### Extensions ecosystem
 
 - [holix-sdk](https://github.com/javded-itres/holix-sdk) — separate package (PyPI: `holix-sdk`)
+- [EXTENSION_CATALOG.md](EXTENSION_CATALOG.md) — ready-made extensions: purpose, features, Git, and install
 - [EXTENSIONS.md](EXTENSIONS.md) — create extensions (step-by-step, mirrored in holix-sdk repo)
 - [BUILD_WITHOUT_HOLIX.md](BUILD_WITHOUT_HOLIX.md) · [EXTENSION_GATEWAY.md](EXTENSION_GATEWAY.md)
 

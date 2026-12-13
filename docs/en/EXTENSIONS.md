@@ -5,6 +5,8 @@
 
 This page covers architecture, extension types, permissions, install paths, **end-to-end examples**, drop-ins, sidecars, Telegram/MAX plugins, LLM middleware, CLI, and a release checklist.
 
+Ready-made packages, Git links, and install commands: [extension catalog](EXTENSION_CATALOG.md).
+
 Related: [MCP](MCP.md) · [API Gateway](GATEWAY.md) · [API reference](GATEWAY_API.md) · [Telegram](TELEGRAM.md) · [MAX](MAX.md) · [CLI](CLI.md)
 
 ---
