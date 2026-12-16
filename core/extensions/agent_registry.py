@@ -68,6 +68,9 @@ def discover_entrypoint_agent_extensions() -> tuple[AgentExtension, ...]:
             merge_manifest_into_extension(ext, manifest)
             if not getattr(ext, "name", ""):
                 ext.name = ep.name
+            from core.framework import note_extension_requirement
+
+            note_extension_requirement(ext)
             loaded.append(ext)
         except Exception:
             logger.exception("failed to load agent extension %s", ep.name)
@@ -135,9 +138,7 @@ def _can_register_middleware(ext: Any) -> bool:
         return True
     if PERMISSION_MIDDLEWARE in perms or PERMISSION_TOOLS in perms:
         return True
-    return enforce_permissions(
-        ext, frozenset({PERMISSION_MIDDLEWARE}), context="agent middleware"
-    )
+    return enforce_permissions(ext, frozenset({PERMISSION_MIDDLEWARE}), context="agent middleware")
 
 
 def _tool_names(agent: Any) -> set[str]:
@@ -179,8 +180,119 @@ def _unregister_extension_tools(agent: Any) -> list[str]:
     return removed
 
 
+def _agent_cycle(agent: Any):
+    from core.extensions.cycle import AgentCycle
+
+    cycle = getattr(agent, "cycle", None)
+    if not isinstance(cycle, AgentCycle):
+        cycle = AgentCycle()
+        try:
+            agent.cycle = cycle
+        except Exception:
+            pass
+    else:
+        cycle.clear()
+    return cycle
+
+
+def _register_one_extension(
+    agent: Any,
+    ext: Any,
+    *,
+    profile: str,
+    chain: Any,
+    settings_map: dict[str, dict[str, Any]],
+    extension_tool_names: set[str],
+    cycle: Any,
+    allow_product_host: bool = False,
+) -> str | None:
+    """Register one extension. Returns its name, or None when it was skipped."""
+    from core.extensions.control import is_extension_blocked, quarantine_extension
+
+    name = str(getattr(ext, "name", "") or type(ext).__name__)
+    hosts_on = bool(getattr(getattr(agent, "config", None), "product_hosts", True))
+    if not hosts_on and not allow_product_host:
+        from core.framework import is_product_host
+
+        if is_product_host(ext):
+            logger.info("product host %s stays off for this agent", name)
+            settings_map[name] = {"enabled": False, "blocked": True, "block_reason": "product host"}
+            return None
+    blocked, block_reason = is_extension_blocked(profile, name)
+    if blocked:
+        logger.info(
+            "agent extension %s skipped (%s)",
+            name,
+            block_reason or "blocked",
+        )
+        settings_map[name] = {
+            "enabled": False,
+            "blocked": True,
+            "block_reason": block_reason,
+        }
+        return None
+    try:
+        settings = _apply_settings(ext, profile)
+        settings_map[name] = settings
+
+        if settings.get("enabled") is False:
+            logger.info("agent extension %s disabled via settings", name)
+            return None
+
+        if _can_register_tools(ext):
+            before_tools = _tool_names(agent)
+            ext.register_tools(agent.tools, agent)
+            extension_tool_names.update(_tool_names(agent) - before_tools)
+            slash_buf: list[SlashCommandSpec] = []
+            if hasattr(ext, "register_slash_commands"):
+                ext.register_slash_commands(slash_buf)
+            _agent_slash_commands.extend(slash_buf)
+            if hasattr(ext, "augment_system_prompt"):
+                fragment = ext.augment_system_prompt(profile)
+                if fragment:
+                    _agent_prompt_fragments.setdefault(profile, []).append(fragment.strip())
+
+        if _can_register_middleware(ext) and hasattr(ext, "register_middleware"):
+            try:
+                ext.register_middleware(chain, agent)
+            except Exception as mw_exc:
+                logger.exception("extension %s register_middleware failed", name)
+                quarantine_extension(
+                    profile,
+                    name,
+                    f"register_middleware: {type(mw_exc).__name__}: {mw_exc}",
+                )
+                return None
+
+        if hasattr(ext, "register_cycle"):
+            try:
+                ext.register_cycle(cycle, agent)
+            except Exception as cycle_exc:
+                logger.exception("extension %s register_cycle failed", name)
+                quarantine_extension(
+                    profile,
+                    name,
+                    f"register_cycle: {type(cycle_exc).__name__}: {cycle_exc}",
+                )
+                return None
+
+        logger.debug("registered agent extension %s for profile %s", name, profile)
+        return name
+    except Exception as exc:
+        logger.exception("agent extension %s registration failed", name)
+        try:
+            quarantine_extension(
+                profile,
+                name,
+                f"{type(exc).__name__}: {exc}",
+            )
+        except Exception:
+            pass
+        return None
+
+
 def register_agent_extensions(agent: Any) -> list[str]:
-    """Register tools, slash commands, settings, and LLM middleware."""
+    """Register tools, slash commands, settings, middleware, and cycle hooks."""
     global _agent_slash_commands, _agent_prompt_fragments, _agent_extension_settings
 
     profile = getattr(getattr(agent, "config", None), "profile_name", "default") or "default"
@@ -194,88 +306,51 @@ def register_agent_extensions(agent: Any) -> list[str]:
 
     chain = get_or_create_chain(agent)
     chain.clear()
+    cycle = _agent_cycle(agent)
+    tools = getattr(agent, "tools", None)
+    if tools is not None and hasattr(tools, "bind_cycle"):
+        tools.bind_cycle(cycle)
 
-    from core.extensions.control import (
-        all_agent_extensions_off,
-        is_extension_blocked,
-        quarantine_extension,
-    )
+    from core.extensions.control import all_agent_extensions_off
 
+    discovered: tuple[Any, ...] = ()
     if all_agent_extensions_off():
         logger.warning(
-            "all agent extensions skipped (HOLIX_AGENT_EXTENSIONS_OFF=1) profile=%s",
+            "entrypoint agent extensions skipped (HOLIX_AGENT_EXTENSIONS_OFF=1) profile=%s",
             profile,
         )
-        _agent_extension_settings = settings_map
-        try:
-            agent.extension_settings = settings_map
-            agent._extension_tool_names = set()
-            agent._agent_extension_names = []
-        except Exception:
-            pass
-        return names
+    else:
+        discovered = tuple(discover_agent_extensions(profile))
 
-    for ext in discover_agent_extensions(profile):
-        name = str(getattr(ext, "name", "") or type(ext).__name__)
-        blocked, block_reason = is_extension_blocked(profile, name)
-        if blocked:
-            logger.info(
-                "agent extension %s skipped (%s)",
-                name,
-                block_reason or "blocked",
-            )
-            settings_map[name] = {
-                "enabled": False,
-                "blocked": True,
-                "block_reason": block_reason,
-            }
+    explicit = tuple(getattr(agent, "extensions_to_register", ()) or ())
+    explicit_names = {str(getattr(ext, "name", "") or "") for ext in explicit}
+    for ext in discovered:
+        if str(getattr(ext, "name", "") or "") in explicit_names:
             continue
-        try:
-            settings = _apply_settings(ext, profile)
-            settings_map[name] = settings
-
-            # disabled via settings
-            if settings.get("enabled") is False:
-                logger.info("agent extension %s disabled via settings", name)
-                continue
-
-            if _can_register_tools(ext):
-                before_tools = _tool_names(agent)
-                ext.register_tools(agent.tools, agent)
-                extension_tool_names.update(_tool_names(agent) - before_tools)
-                slash_buf: list[SlashCommandSpec] = []
-                if hasattr(ext, "register_slash_commands"):
-                    ext.register_slash_commands(slash_buf)
-                _agent_slash_commands.extend(slash_buf)
-                if hasattr(ext, "augment_system_prompt"):
-                    fragment = ext.augment_system_prompt(profile)
-                    if fragment:
-                        _agent_prompt_fragments.setdefault(profile, []).append(fragment.strip())
-
-            if _can_register_middleware(ext) and hasattr(ext, "register_middleware"):
-                try:
-                    ext.register_middleware(chain, agent)
-                except Exception as mw_exc:
-                    logger.exception("extension %s register_middleware failed", name)
-                    quarantine_extension(
-                        profile,
-                        name,
-                        f"register_middleware: {type(mw_exc).__name__}: {mw_exc}",
-                    )
-                    continue
-
-            names.append(name)
-            logger.debug("registered agent extension %s for profile %s", name, profile)
-        except Exception as exc:
-            logger.exception("agent extension %s registration failed", name)
-            try:
-                quarantine_extension(
-                    profile,
-                    name,
-                    f"{type(exc).__name__}: {exc}",
-                )
-            except Exception:
-                pass
+        registered = _register_one_extension(
+            agent,
+            ext,
+            profile=profile,
+            chain=chain,
+            settings_map=settings_map,
+            extension_tool_names=extension_tool_names,
+            cycle=cycle,
+        )
+        if registered:
+            names.append(registered)
+    for ext in explicit:
+        registered = _register_one_extension(
+            agent,
+            ext,
+            profile=profile,
+            chain=chain,
+            settings_map=settings_map,
+            extension_tool_names=extension_tool_names,
+            cycle=cycle,
+            allow_product_host=True,
+        )
+        if registered:
+            names.append(registered)
 
     _agent_extension_settings = settings_map
     try:
@@ -329,8 +404,7 @@ def reload_agent_extensions(agent: Any) -> dict[str, Any]:
         "removed_tools": removed,
         "purged_modules": purged,
         "slash_commands": [
-            {"command": s.command, "description": s.description}
-            for s in agent_slash_commands()
+            {"command": s.command, "description": s.description} for s in agent_slash_commands()
         ],
     }
 

@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 from core.voice.live import VoiceEvent
 
 logger = logging.getLogger(__name__)
 
+_RICH = re.compile(r"\[/?[a-zA-Z][^\[\]]*\]")
+
 
 def _plain(content: Any) -> str:
-    from cli.channels.host import plain_text
-
-    return plain_text(content)
+    return _RICH.sub("", str(content or "")).strip()
 
 
 class DialogueCommandHost:
@@ -81,7 +82,7 @@ class DialogueCommandHost:
         self.session._emit_now(VoiceEvent(type="cue", text=mode, state="mode"))
 
     def action_help(self) -> None:
-        from cli.shared.commands.registry import slash_commands_for_locale
+        from holix_sdk.host import slash_commands_for_locale
 
         lines = [f"{cmd} — {desc}" for cmd, desc in slash_commands_for_locale(self.locale)]
         self.transcript_write("\n".join(lines) or "нет команд")

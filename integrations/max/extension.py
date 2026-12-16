@@ -14,6 +14,7 @@ class MaxExtension(ExtensionBase):
     description = "MAX messenger bot: setup, run, and gateway management API"
     capabilities = frozenset({CAPABILITY_CLI, CAPABILITY_HTTP})
     permissions = frozenset({"network", "gateway", "tools"})
+    product_host = True
 
     def register_cli(self, root: Any) -> None:
         from cli.commands.max import register_max_command

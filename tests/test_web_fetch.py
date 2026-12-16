@@ -139,12 +139,14 @@ async def test_process_spawn_passes_search_config() -> None:
         with patch("core.subagents.process.asyncio.create_task"):
             await mgr.run(config, "find docs")
 
-    # process_args: …, search_config, profile_name, workspace_root, jail, cwd
-    assert captured_args[-5] == {
+    # process_args: …, search_config, profile, workspace, jail, cwd, skills, hosts
+    assert captured_args[-7] == {
         "strategy": "first_success",
         "providers": ["firecrawl"],
     }
-    assert captured_args[-4] == "default"
+    assert captured_args[-6] == "default"
+    assert captured_args[-2] is True
+    assert captured_args[-1] is True
     flattened = " ".join(str(a) for a in captured_args)
     assert "sk-test" not in flattened
 

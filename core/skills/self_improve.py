@@ -9,6 +9,14 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+def skills_auto_create_enabled(agent: Any) -> bool:
+    """False only when the runtime config turns skill proposals off."""
+    cfg = getattr(agent, "config", None)
+    if cfg is None:
+        return True
+    return bool(getattr(cfg, "auto_create_skills", True))
+
+
 async def maybe_propose_skill(
     agent: Any,
     conversation_id: str,
@@ -16,6 +24,8 @@ async def maybe_propose_skill(
     final_response: str,
 ) -> dict[str, Any] | None:
     """Analyze a finished session and stage a skill proposal when warranted."""
+    if not skills_auto_create_enabled(agent):
+        return None
     skills = getattr(agent, "skills", None)
     if skills is None:
         return None

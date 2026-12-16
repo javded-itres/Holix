@@ -46,3 +46,7 @@ class AgentExtensionBase(_SDKAgentExtensionBase):
     def register_middleware(self, chain: MiddlewareChain, agent: Any) -> None:
         """Register LLM middleware on the agent request chain."""
         return None
+
+    def register_cycle(self, cycle: Any, agent: Any) -> None:
+        """Join the agent turn. Use ``cycle.on_turn`` and ``cycle.on_tool``."""
+        return None

@@ -129,6 +129,8 @@ def run_sub_agent_in_process(
     workspace_root: str = "",
     workspace_jail_enabled: bool = False,
     working_directory: str = "",
+    auto_create_skills: bool = True,
+    product_hosts: bool = True,
 ) -> None:
     """Entry point for a sub-agent running in a separate process.
 
@@ -191,6 +193,7 @@ def run_sub_agent_in_process(
         workspace_root=(workspace_root or None),
         workspace_jail_enabled=bool(workspace_jail_enabled),
         profile_name=profile_name,
+        include_product_hosts=bool(product_hosts),
     )
     from core.decision.runtime import bind_optional_tools_for_profile
 
@@ -866,6 +869,7 @@ def run_sub_agent_in_process(
                         final_response=final_response,
                         profile_name=profile_name,
                         config=config,
+                        auto_create_skills=auto_create_skills,
                     )
                     _send_result(output_queue, config.name, result)
                     heartbeat_stop.set()
@@ -1118,6 +1122,7 @@ def _propose_skill_in_subprocess(
     final_response: str,
     profile_name: str,
     config: SubAgentConfig,
+    auto_create_skills: bool = True,
 ) -> None:
     """Best-effort pending skill from a process-mode job (same disk as parent)."""
     if not skills_dir or client is None or not (model or "").strip():
@@ -1131,6 +1136,7 @@ def _propose_skill_in_subprocess(
             skills_dir=skills_dir,
             skill_assignments=skill_assignments or {},
             profile_name=profile_name,
+            auto_create_skills=bool(auto_create_skills),
         )
         skills = SkillsManager(sk_cfg)
         loop.run_until_complete(
@@ -1598,6 +1604,8 @@ class SubAgentProcessManager:
             str(parent_ws or ""),
             bool(getattr(parent_cfg, "workspace_jail_enabled", False)),
             parent_cwd,
+            bool(getattr(parent_cfg, "auto_create_skills", True)),
+            bool(getattr(parent_cfg, "product_hosts", True)),
         )
         parent_metadata = dict(getattr(parent_cfg, "provider_metadata", None) or {})
         mp_ctx = subagent_mp_context()

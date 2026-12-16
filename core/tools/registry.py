@@ -19,8 +19,11 @@ class ToolRegistry:
         code_mode_wall_timeout_s: int | None = None,
         code_mode_max_inner_calls: int | None = None,
         code_mode_parallel_readonly: bool | None = None,
+        include_product_hosts: bool = True,
     ):
         self.tools: dict[str, BaseTool] = {}
+        self.include_product_hosts = bool(include_product_hosts)
+        self._cycle = None
         self._action_guard = None  # Set by set_action_guard()
         self._workspace_root = workspace_root
         self._workspace_jail_enabled = workspace_jail_enabled
@@ -57,6 +60,10 @@ class ToolRegistry:
         if key in self._tools_presentation_by_slot:
             return self._tools_presentation_by_slot[key]
         return normalize_presentation(self._tools_presentation)
+
+    def bind_cycle(self, cycle) -> None:
+        """Attach the agent turn cycle. The agent owns the cycle and passes it in."""
+        self._cycle = cycle
 
     def set_action_guard(self, guard) -> None:
         """Set the ActionGuard instance for pre-execution confirmation.
@@ -149,9 +156,11 @@ class ToolRegistry:
         from core.tools.ssh_exec import SshExecTool
 
         self.register(SshExecTool())
-        from core.tools.device_action import DeviceActionTool
+        hosts = self.include_product_hosts
+        if hosts:
+            from core.tools.device_action import DeviceActionTool
 
-        self.register(DeviceActionTool())
+            self.register(DeviceActionTool())
         from core.external_cli.platform import launch_supported
 
         if launch_supported():
@@ -189,10 +198,11 @@ class ToolRegistry:
         # Session checklist (TUI / Telegram / MAX)
         self.register(TodoWriteTool())
 
-        # Chat file delivery (Telegram; no-op without delivery bridge)
-        self.register(SendChatFilesTool())
+        # Chat file delivery and admin tickets belong to Telegram and MAX.
+        if hosts:
+            self.register(SendChatFilesTool())
+            self.register(RequestAdminSupportTool())
         self.register(SelfDiagnoseTool())
-        self.register(RequestAdminSupportTool())
 
         # Cross-session memory
         self.register(SearchSessionsTool())
@@ -255,13 +265,14 @@ class ToolRegistry:
 
             self.register(TextSimilarityTool())
 
-        from core.plugins.hooks import host_bridge_hooks
+        if hosts:
+            from core.plugins.hooks import host_bridge_hooks
 
-        for register_extra in host_bridge_hooks.register_tools:
-            try:
-                register_extra(self)
-            except Exception:
-                pass
+            for register_extra in host_bridge_hooks.register_tools:
+                try:
+                    register_extra(self)
+                except Exception:
+                    pass
 
         from core.tools.code_mode.tool import RunCodeTool
 
@@ -606,20 +617,33 @@ class ToolRegistry:
                     f"Error: Tool '{resolved}' denied by permission rules."
                 )
             rule_token = rule_decision_scope(rule)
-            # Gate with ActionGuard if installed
-            try:
+
+            async def _call_tool() -> Any:
                 if self._action_guard:
-                    result = await self._action_guard.check_and_execute(
+                    return await self._action_guard.check_and_execute(
                         tool_name=tool_name,
                         tool_instance=tool,
                         arguments=args,
                         execute_fn=tool.execute,
                         conversation_id=conversation_id,
                     )
-                    return sanitize_paths_in_text(result) if isinstance(result, str) else result
+                return await tool.execute(**filter_execute_kwargs(tool.execute, args))
 
-                # No guard: execute directly (backward compatible)
-                result = await tool.execute(**filter_execute_kwargs(tool.execute, args))
+            try:
+                cycle = self._cycle
+                if cycle is not None and getattr(cycle, "_tools", None):
+                    from core.extensions.cycle import ToolCycleContext
+
+                    result = await cycle.run_tool(
+                        ToolCycleContext(
+                            name=resolved,
+                            arguments=args if isinstance(args, dict) else {},
+                            agent=getattr(self, "_host_agent", None),
+                        ),
+                        _call_tool,
+                    )
+                else:
+                    result = await _call_tool()
                 return sanitize_paths_in_text(result) if isinstance(result, str) else result
             except Exception as e:
                 return sanitize_paths_in_text(f"Error executing {tool_name}: {str(e)}")

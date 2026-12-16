@@ -119,8 +119,8 @@ async def test_a_rejected_voice_does_not_start_a_turn() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_rejected_voice_cuts_the_reply_but_does_not_take_the_turn() -> None:
-    hooks = ScriptHooks(["Готово, это ответ агента."], pause=0.6)
+async def test_a_rejected_voice_during_a_reply_does_not_take_the_turn() -> None:
+    hooks = ScriptHooks(["Готово, это ответ агента."], pause=0.45)
     session = LiveVoiceSession(
         hooks,
         end_silence_ms=80,
@@ -134,7 +134,7 @@ async def test_a_rejected_voice_cuts_the_reply_but_does_not_take_the_turn() -> N
     async def consume() -> None:
         async for event in session.events():
             found.append(event)
-            if event.type == "trace" and "Чужой голос" in event.text:
+            if event.type == "agent" and event.final:
                 session.close()
                 return
 
@@ -149,6 +149,7 @@ async def test_a_rejected_voice_cuts_the_reply_but_does_not_take_the_turn() -> N
     session.push_pcm(_voice(240) + _silence(200))
     await asyncio.wait_for(task, timeout=3)
     assert hooks.heard == []
-    assert any(event.type == "barge_in" for event in found)
+    assert not any(event.type == "barge_in" for event in found)
+    assert not any(event.type == "trace" and "Чужой голос" in event.text for event in found)
     assert [event.text for event in found if event.type == "transcript"] == ["напомни позвонить"]
-    assert hooks.spoken == []
+    assert hooks.spoken == ["Готово, это ответ агента."]

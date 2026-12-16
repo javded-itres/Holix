@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from dishka import AsyncContainer, make_async_container
 
@@ -88,8 +88,12 @@ async def create_agent(
     container: AsyncContainer | None = None,
     mcp_ready_timeout: float = 10.0,
     defer_skill_index: bool = False,
+    extensions: Any = None,
 ):
     """Create and initialize a HolixAgent using Dishka.
+
+    ``extensions`` are agent extensions for this instance. They are not part of
+    the runtime config. The caller closes the agent when the session ends.
 
     Returns:
         (agent, container) — caller should ``await agent.close()`` when done.
@@ -102,6 +106,8 @@ async def create_agent(
 
     agent = await container.get(HolixAgent)
     agent._di_container = container
+    if extensions:
+        agent.extensions_to_register = tuple(extensions)
 
     if enable_monitoring:
         from core.agent_events import wire_default_monitoring

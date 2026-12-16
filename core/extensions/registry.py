@@ -75,6 +75,9 @@ def _instantiate_extension(ep: Any) -> Any | None:
         merge_manifest_into_extension(ext, manifest)
         if not getattr(ext, "name", ""):
             ext.name = ep.name
+        from core.framework import note_extension_requirement
+
+        note_extension_requirement(ext)
         return ext
     except Exception:
         logger.exception("failed to load extension %s", ep.name)

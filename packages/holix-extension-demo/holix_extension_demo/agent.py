@@ -11,9 +11,15 @@ from holix_extension_demo.middleware import RequestStatsMiddleware
 from holix_extension_demo.tool import DemoEchoTool
 
 try:
-    from core.extensions.agent_base import AgentExtensionBase
-except ImportError:
-    from holix_sdk.agent import AgentExtensionBase  # type: ignore[no-redef]
+    from holix.core.framework import AgentExtensionBase
+except ImportError:  # Holix before the holix.core alias
+    try:
+        from core.framework import AgentExtensionBase
+    except ImportError:  # Holix before the framework module
+        try:
+            from core.extensions.agent_base import AgentExtensionBase
+        except ImportError:
+            from holix_sdk.agent import AgentExtensionBase  # type: ignore[no-redef]
 
 
 class DemoAgentExtension(AgentExtensionBase):
@@ -36,7 +42,9 @@ class DemoAgentExtension(AgentExtensionBase):
         registry.register(DemoEchoTool())
 
     def register_slash_commands(self, commands: list[SlashCommandSpec]) -> None:
-        commands.append(SlashCommandSpec(command="/demo", description="Holix extension demo command"))
+        commands.append(
+            SlashCommandSpec(command="/demo", description="Holix extension demo command")
+        )
 
     def augment_system_prompt(self, profile: str) -> str | None:
         return (

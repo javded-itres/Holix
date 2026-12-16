@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.tools.base import BaseTool
+try:
+    from holix.core.framework import BaseTool
+except ImportError:  # Holix before the holix.core alias
+    try:
+        from core.framework import BaseTool
+    except ImportError:  # Holix before the framework module
+        from core.tools.base import BaseTool
 
 
 class DemoEchoTool(BaseTool):

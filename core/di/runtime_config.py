@@ -164,6 +164,13 @@ class HolixRuntimeConfig:
     # Spawn session_doctor when a turn contradicts tool results. Profile None inherits this.
     auto_session_doctor: bool = True
 
+    # When false, a finished turn does not propose or write a skill.
+    auto_create_skills: bool = True
+
+    # False on a framework agent: no TUI, Telegram, MAX, or voice host.
+    # Custom extensions are injected by create_agent, not stored on this config.
+    product_hosts: bool = True
+
     # Optional System One + text similarity. Empty means off.
     decision: dict[str, Any] = field(default_factory=dict)
     embeddings: dict[str, Any] = field(default_factory=dict)
