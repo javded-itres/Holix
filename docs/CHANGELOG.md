@@ -17,6 +17,11 @@
 
 - **Voice screen** — the conversation page is the public package [holix-voice-ui](https://github.com/javded-itres/holix-voice-ui) at tag `v0.1.0`. `uv sync` installs it, and `holix voice` serves the page. HolixDialogue stays the native app project.
 
+### Tests
+
+- A rejected voice during a reply leaves that reply running and does not start a turn.
+- Framework memory paths compare the same way on Windows.
+
 ## 1.1.24 — 2026-12-12
 
 ### Added

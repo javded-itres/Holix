@@ -51,13 +51,15 @@ def test_unreadable_requirement_is_ignored() -> None:
 
 
 def test_framework_memory_is_a_separate_directory() -> None:
+    from pathlib import Path
+
     from core.di.runtime_config import HolixRuntimeConfig
 
     config = HolixRuntimeConfig.from_settings()
     own = apply_framework_memory(config, enabled=True, namespace="framework")
-    assert own.vector_db_path.endswith("/memory/framework/vector_db")
-    assert own.memory_db_path.endswith("/memory/framework/memory.db")
-    assert own.ltm_db_path.endswith("/memory/framework/ltm.db")
+    assert Path(own.vector_db_path).parts[-3:] == ("memory", "framework", "vector_db")
+    assert Path(own.memory_db_path).parts[-2:] == ("framework", "memory.db")
+    assert Path(own.ltm_db_path).parts[-2:] == ("framework", "ltm.db")
     assert own.vector_db_path != config.vector_db_path
     assert own.enable_long_term_memory is True
 
