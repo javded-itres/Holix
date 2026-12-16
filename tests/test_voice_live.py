@@ -111,7 +111,7 @@ async def test_utterance_is_transcribed_and_spoken() -> None:
 
 
 @pytest.mark.asyncio
-async def test_barge_in_cancels_the_rest_of_the_reply() -> None:
+async def test_voice_while_playing_does_not_cut_the_reply() -> None:
     class LongSpeak(ScriptHooks):
         async def synthesize(self, text, sample_rate, cancel):
             self.spoken.append(text)
@@ -130,7 +130,7 @@ async def test_barge_in_cancels_the_rest_of_the_reply() -> None:
         barge_frames=2,
         speech_rms=400,
     )
-    task = asyncio.create_task(_collect(session, "barge_in"))
+    task = asyncio.create_task(_collect(session, "final"))
     await asyncio.sleep(0.02)
     session.push_pcm(_silence(160) + _tone(160) + _silence(160))
     for _ in range(50):
@@ -140,8 +140,11 @@ async def test_barge_in_cancels_the_rest_of_the_reply() -> None:
     assert session._playing(), "reply audio never started"
     session.push_pcm(_voice(160))
     events = await task
-    assert any(event.type == "barge_in" for event in events)
-    assert "Вторая фраза длинная." not in hooks.spoken
+    assert not any(event.type == "barge_in" for event in events)
+    assert [item.strip() for item in hooks.spoken] == [
+        "Первая фраза длинная.",
+        "Вторая фраза длинная.",
+    ]
 
 
 @pytest.mark.asyncio
@@ -229,7 +232,7 @@ async def test_stop_word_cancels_a_tool_turn() -> None:
 
 
 @pytest.mark.asyncio
-async def test_voice_while_thinking_cancels_the_turn() -> None:
+async def test_voice_while_thinking_lets_the_turn_finish() -> None:
     hooks = ScriptHooks(["готово"], pause=0.45)
     session = LiveVoiceSession(
         hooks,
@@ -238,7 +241,7 @@ async def test_voice_while_thinking_cancels_the_turn() -> None:
         barge_frames=2,
         speech_rms=400,
     )
-    task = asyncio.create_task(_collect(session, "barge_in"))
+    task = asyncio.create_task(_collect(session, "final"))
     await asyncio.sleep(0.02)
     session.push_pcm(_silence(160) + _tone(160) + _silence(160))
     for _ in range(40):
@@ -248,8 +251,8 @@ async def test_voice_while_thinking_cancels_the_turn() -> None:
     assert session.state == "thinking"
     session.push_pcm(_voice(220))
     events = await task
-    assert any(event.type == "barge_in" for event in events)
-    assert hooks.spoken == []
+    assert not any(event.type == "barge_in" for event in events)
+    assert hooks.spoken == ["готово"]
 
 
 @pytest.mark.asyncio
@@ -286,7 +289,7 @@ async def test_voice_does_not_cancel_a_running_tool() -> None:
 
 
 @pytest.mark.asyncio
-async def test_saved_voice_barges_while_the_reply_is_playing() -> None:
+async def test_saved_voice_does_not_cut_the_reply() -> None:
     class LongSpeak(ScriptHooks):
         async def synthesize(self, text, sample_rate, cancel):
             self.spoken.append(text)
@@ -310,7 +313,7 @@ async def test_saved_voice_barges_while_the_reply_is_playing() -> None:
         speech_rms=400,
         speaker=Owner(),
     )
-    task = asyncio.create_task(_collect(session, "barge_in"))
+    task = asyncio.create_task(_collect(session, "final"))
     await asyncio.sleep(0.02)
     session.push_pcm(_silence(160) + _tone(160) + _silence(160))
     for _ in range(50):
@@ -320,8 +323,11 @@ async def test_saved_voice_barges_while_the_reply_is_playing() -> None:
     assert session._playing()
     session.push_pcm(_voice(160))
     events = await task
-    assert any(event.type == "barge_in" for event in events)
-    assert "Вторая фраза длинная." not in hooks.spoken
+    assert not any(event.type == "barge_in" for event in events)
+    assert [item.strip() for item in hooks.spoken] == [
+        "Первая фраза длинная.",
+        "Вторая фраза длинная.",
+    ]
 
 
 @pytest.mark.asyncio
@@ -638,7 +644,7 @@ async def test_room_reloads_the_chat_for_the_same_user(tmp_path, monkeypatch) ->
     monkeypatch.setenv("HOLIX_HOME", str(tmp_path))
     from core.voice.rooms import DialogueRooms, story_path
 
-    path = story_path("default", "local")
+    path = story_path("default", "local", "voice")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(
@@ -677,3 +683,32 @@ async def test_room_reloads_the_chat_for_the_same_user(tmp_path, monkeypatch) ->
             worker = session._worker
             if worker is not None:
                 await asyncio.wait_for(worker, timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_begin_conversation_keeps_each_story(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("HOLIX_HOME", str(tmp_path))
+    from core.voice.rooms import DialogueRooms, story_path
+
+    book = DialogueRooms()
+
+    async def factory() -> LiveVoiceSession:
+        return LiveVoiceSession(ScriptHooks(["ок"]), conversation_id="voice-a")
+
+    session = await book.acquire("default", "local", factory)
+    session._append_story(VoiceEvent(type="transcript", text="первый", final=True))
+    session.save_story()
+    created = session.begin_conversation("voice-b")
+    assert created == "voice-b"
+    assert session.conversation_id == "voice-b"
+    session._append_story(VoiceEvent(type="transcript", text="второй", final=True))
+    session.save_story()
+    session.begin_conversation("voice-a")
+    replay = session.replay()
+    assert any(event.text == "первый" for event in replay)
+    assert all(event.text != "второй" for event in replay)
+    first = json.loads(story_path("default", "local", "voice-a").read_text(encoding="utf-8"))
+    second = json.loads(story_path("default", "local", "voice-b").read_text(encoding="utf-8"))
+    assert [row["text"] for row in first] == ["первый"]
+    assert [row["text"] for row in second] == ["второй"]
+    session.close()

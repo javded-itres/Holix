@@ -29,8 +29,9 @@ _SPOKEN = (
     "and emphasis. Keep it brief. Do not paste file paths or code.\n\n"
 )
 _SPOKEN_ACTION = (
-    "Live spoken conversation. The caller needs an action. "
-    "Call tools through the function-calling API. "
+    "Live spoken conversation with the same Holix agent and the same tools as Telegram. "
+    "Call tools through the function-calling API for any real work: files, search, "
+    "terminal, browser, images, messages, calendar, and every other registered tool. "
     "Do not write <execute>, XML, or a command as text — that does not run. "
     "Images and videos you generate appear in the chat by themselves. "
     "Do not paste their paths. "
@@ -54,6 +55,7 @@ class AgentVoiceHooks:
         self._profile = profile
         self._locks = locks
         self.confirm_tools = confirm_tools
+        self.forced_mode = ""
 
     async def transcribe(self, pcm: bytes, sample_rate: int) -> str:
         pcm16 = resample_pcm(pcm, sample_rate, 16000)
@@ -77,10 +79,14 @@ class AgentVoiceHooks:
         cancel: asyncio.Event,
     ) -> AsyncIterator[str | VoiceNote | VoiceCue]:
         from core.runtime.executor import run_holix
-        from core.voice.intent import voice_execution_mode
 
-        mode = await voice_execution_mode(self._agent, text, conversation_id)
-        spoken = (_SPOKEN_ACTION if mode == "react" else _SPOKEN) + text
+        forced = str(getattr(self, "forced_mode", "") or "").strip().lower()
+        if forced in {"chat", "react", "plan_and_execute", "hybrid"}:
+            mode = forced
+        else:
+            # Auto is Telegram's default: the full tool loop, not a tool-less chat.
+            mode = "react"
+        spoken = (_SPOKEN if mode == "chat" else _SPOKEN_ACTION) + text
 
         async def stream() -> AsyncIterator[str | VoiceNote | VoiceCue]:
             from core.security.confirmation import (

@@ -12,13 +12,21 @@ if TYPE_CHECKING:
 _SAFE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
-def story_path(profile: str, user: str):
-    """Where this user's dialogue is stored on the profile."""
+def story_path(profile: str, user: str, conversation_id: str = ""):
+    """Where this user's dialogue is stored on the profile.
+
+    Each conversation has its own file. The path without a conversation id is
+    the older single-file layout.
+    """
     from core.profile.names import profile_dir_for_name
 
     safe_user = _SAFE.sub("_", (user or "local").strip())[:80] or "local"
     safe_profile = (profile or "default").strip() or "default"
-    return profile_dir_for_name(safe_profile) / "voice_rooms" / f"{safe_user}.json"
+    folder = profile_dir_for_name(safe_profile) / "voice_rooms"
+    if not (conversation_id or "").strip():
+        return folder / f"{safe_user}.json"
+    safe_conversation = _SAFE.sub("_", conversation_id.strip())[:80] or "voice"
+    return folder / safe_user / f"{safe_conversation}.json"
 
 
 class DialogueRooms:
@@ -38,7 +46,8 @@ class DialogueRooms:
         if current is not None and not current.closed:
             return current
         session = await factory()
-        session._story_path = story_path(key[0], key[1])
+        session._story_owner = key
+        session._story_path = story_path(key[0], key[1], getattr(session, "conversation_id", ""))
         session.load_story()
         session.ensure_started()
         self._rooms[key] = session

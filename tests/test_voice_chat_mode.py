@@ -1,4 +1,4 @@
-"""Live dialogue uses one chat reply, not the ReAct loop."""
+"""Live dialogue can stay a chat reply, or use Telegram's full tool loop."""
 
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ async def test_chat_node_replies_once_without_tools() -> None:
 
 
 @pytest.mark.asyncio
-async def test_voice_reply_requests_chat_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_voice_reply_uses_react_tools_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     from core.voice.hooks import AgentVoiceHooks
     from core.voice.live import VoiceCue
 
@@ -98,9 +98,29 @@ async def test_voice_reply_requests_chat_mode(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr("core.runtime.executor.run_holix", fake_run)
     hooks = AgentVoiceHooks(object(), profile="default")
     pieces = [piece async for piece in hooks.reply("привет", "voice", asyncio.Event())]
+    assert seen["mode"] == "react"
+    assert pieces[0] == VoiceCue(kind="mode", value="react")
+    assert pieces[1:] == ["Да."]
+
+
+@pytest.mark.asyncio
+async def test_voice_reply_stays_chat_when_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.voice.hooks import AgentVoiceHooks
+    from core.voice.live import VoiceCue
+
+    seen: dict[str, object] = {}
+
+    async def fake_run(*args: object, **kwargs: object):
+        del args
+        seen["mode"] = kwargs.get("execution_mode")
+        yield AssistantDeltaEvent(content="Да.")
+
+    monkeypatch.setattr("core.runtime.executor.run_holix", fake_run)
+    hooks = AgentVoiceHooks(object(), profile="default")
+    hooks.forced_mode = "chat"
+    pieces = [piece async for piece in hooks.reply("привет", "voice", asyncio.Event())]
     assert seen["mode"] == "chat"
     assert pieces[0] == VoiceCue(kind="mode", value="chat")
-    assert pieces[1:] == ["Да."]
 
 
 @pytest.mark.asyncio

@@ -20,6 +20,16 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["voice"])
 
 
+class MessengerBody(BaseModel):
+    telegram_id: str = ""
+    max_id: str = ""
+
+
+class VoiceUploadBody(BaseModel):
+    name: str = ""
+    data: str = ""
+
+
 class VoiceSettingsBody(BaseModel):
     voice: str = ""
     show_chat: bool | None = None
@@ -29,6 +39,120 @@ class VoiceSettingsBody(BaseModel):
 
 def _profile_name(raw: str | None) -> str:
     return (raw or os.getenv("HOLIX_PROFILE") or "default").strip() or "default"
+
+
+def _bot_profile() -> str:
+    return (
+        os.getenv("HOLIX_MESSENGER_PROFILE") or os.getenv("HOLIX_PROFILE") or "production"
+    ).strip() or "production"
+
+
+def _messenger_ids(platform: object, bot: str, profile: str) -> str:
+    from integrations.messenger.user_profiles import load_user_profiles
+
+    mapping = load_user_profiles(platform, bot)  # type: ignore[arg-type]
+    found = [str(uid) for uid, name in sorted(mapping.items()) if name == profile]
+    return ",".join(found)
+
+
+def _bind_messenger(platform: object, bot: str, profile: str, raw_ids: str) -> None:
+    from integrations.messenger.user_profiles import (
+        load_user_profiles,
+        remove_user_profile,
+        set_user_profile,
+    )
+
+    wanted = [int(part) for part in raw_ids.replace(" ", "").split(",") if part.isdigit()]
+    current = load_user_profiles(platform, bot)  # type: ignore[arg-type]
+    for uid, name in list(current.items()):
+        if name == profile and uid not in wanted:
+            remove_user_profile(platform, bot, uid)  # type: ignore[arg-type]
+    for uid in wanted:
+        set_user_profile(platform, bot, uid, profile)  # type: ignore[arg-type]
+
+
+@router.get("/voice/messengers")
+async def read_messengers(
+    profile: str = "",
+    key_info: dict = Depends(verify_api_key),
+) -> dict:
+    """Telegram and MAX user ids bound to this dialogue profile."""
+    from core.security.permissions import PermissionChecker
+    from integrations.messenger.platforms import MAX_PLATFORM, TELEGRAM_PLATFORM
+
+    if not PermissionChecker(key_info["permissions"]).can_read():
+        raise HTTPException(status_code=403, detail="Read permission required")
+    name = _profile_name(profile)
+    bot = _bot_profile()
+    try:
+        return {
+            "telegram_id": _messenger_ids(TELEGRAM_PLATFORM, bot, name),
+            "max_id": _messenger_ids(MAX_PLATFORM, bot, name),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Привязку мессенджеров не прочитать") from exc
+
+
+@router.put("/voice/messengers")
+async def write_messengers(
+    body: MessengerBody,
+    profile: str = "",
+    key_info: dict = Depends(verify_api_key),
+) -> dict:
+    """Bind this profile to Telegram and MAX user ids on the shared bot."""
+    from core.security.permissions import PermissionChecker
+    from integrations.messenger.platforms import MAX_PLATFORM, TELEGRAM_PLATFORM
+
+    if (
+        not PermissionChecker(key_info["permissions"]).can_execute()
+        and not PermissionChecker(key_info["permissions"]).can_read()
+    ):
+        raise HTTPException(status_code=403, detail="Read permission required")
+    name = _profile_name(profile)
+    bot = _bot_profile()
+    try:
+        _bind_messenger(TELEGRAM_PLATFORM, bot, name, body.telegram_id)
+        _bind_messenger(MAX_PLATFORM, bot, name, body.max_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Не удалось привязать мессенджер") from exc
+    return {
+        "telegram_id": _messenger_ids(TELEGRAM_PLATFORM, bot, name),
+        "max_id": _messenger_ids(MAX_PLATFORM, bot, name),
+    }
+
+
+@router.post("/voice/upload")
+async def upload_voice_file(
+    body: VoiceUploadBody,
+    profile: str = "",
+    key_info: dict = Depends(verify_api_key),
+) -> dict:
+    """Store a chat attachment where the agent can read it."""
+    import base64
+    import re
+    import time
+    from pathlib import Path
+
+    from core.profile.names import profile_dir_for_name
+    from core.security.permissions import PermissionChecker
+
+    if not PermissionChecker(key_info["permissions"]).can_read():
+        raise HTTPException(status_code=403, detail="Read permission required")
+    try:
+        raw = base64.b64decode(body.data or "", validate=False)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="bad file") from exc
+    if not raw or len(raw) > 12_000_000:
+        raise HTTPException(status_code=413, detail="file is empty or too large")
+    original = Path(body.name or "file").name
+    cleaned = re.sub(r"[^A-Za-z0-9._ -]+", "_", original).strip("._ ") or "file"
+    folder = profile_dir_for_name(_profile_name(profile)) / "voice_uploads"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / cleaned
+    if path.exists():
+        path = folder / f"{path.stem}-{int(time.time())}{path.suffix}"
+    path.write_bytes(raw)
+    return {"path": str(path), "name": path.name}
 
 
 @router.get("/voice/settings")
@@ -278,9 +402,108 @@ async def open_voice_session(ws: WebSocket) -> tuple[LiveVoiceSession, str, str]
             confirm_tools=True,
         )
 
-    session = await rooms.acquire(profile, user, build)
-    logger.info("voice dialogue profile=%s user=%s", profile, user)
-    return session, profile, user
+    last_error: Exception | None = None
+    for _attempt in range(2):
+        try:
+            session = await rooms.acquire(profile, user, build)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            last_error = exc
+            rooms.drop(profile, user)
+            continue
+        requested = (ws.query_params.get("conversation_id") or "").strip()
+        if requested and getattr(session, "conversation_id", "") != requested:
+            rooms.drop(profile, user)
+            if not session.closed:
+                session.close()
+            continue
+        worker = getattr(session, "_worker", None)
+        if session.closed or (worker is not None and worker.done()):
+            rooms.drop(profile, user)
+            last_error = RuntimeError("voice session stopped")
+            continue
+        logger.info(
+            "voice dialogue profile=%s user=%s conversation=%s",
+            profile,
+            user,
+            session.conversation_id,
+        )
+        return session, profile, user
+    raise last_error or RuntimeError("voice session failed to start")
+
+
+_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".bmp"}
+
+
+def _split_voice_files(raw: str) -> tuple[str, list[tuple[str, str]]]:
+    marker = "Файлы для чтения:\n"
+    if marker not in raw:
+        return raw.strip(), []
+    visible, rest = raw.split(marker, 1)
+    files: list[tuple[str, str]] = []
+    for line in rest.splitlines():
+        if ": " not in line:
+            continue
+        name, path = line.split(": ", 1)
+        name, path = name.strip(), path.strip()
+        if name and path:
+            files.append((name, path))
+    return visible.strip(), files
+
+
+async def _voice_prompt_with_files(
+    raw: str,
+    *,
+    profile: str,
+    conversation_id: str,
+) -> tuple[str, str]:
+    """Give the voice agent the same photo recognition Telegram already has."""
+    visible, files = _split_voice_files(raw)
+    if not files:
+        return raw.strip(), raw.strip()
+    from pathlib import Path
+
+    from integrations.telegram.file_handler import describe_image
+
+    lines = [visible or "Посмотри прикреплённое изображение и ответь."]
+    lines.append("")
+    lines.append("## Вложения из голосового чата (уже сохранены)")
+    lines.append("Файлы уже на диске. Не проси загрузить их снова.")
+    saw_image = False
+    for name, path in files:
+        file = Path(path)
+        is_image = file.suffix.lower() in _IMAGE_SUFFIXES
+        lines.append(f"- **{name}**")
+        lines.append(f"  Путь: `{path}`")
+        if not is_image:
+            lines.append("  Это документ. Прочитай его через read_file по этому пути.")
+            continue
+        saw_image = True
+        lines.append("  Тип: изображение. Не вызывай read_file для этого файла.")
+        description = ""
+        try:
+            if file.is_file():
+                description = await describe_image(
+                    file, profile=profile, conversation_id=conversation_id
+                )
+        except Exception as exc:
+            description = f"(Не удалось распознать изображение: {exc})"
+        if description and description.strip():
+            lines.append("  Содержимое / распознавание (vision, уже выполнено):")
+            lines.append("  ```")
+            lines.append(description.strip())
+            lines.append("  ```")
+        else:
+            lines.append("  (Распознавание не вернуло описание.)")
+    if saw_image:
+        lines.append("")
+        lines.append(
+            "Опирайся на распознавание выше. "
+            "Чтобы изменить фото или сделать видео, вызови generate_image или generate_video "
+            "и передай эти пути в references."
+        )
+    return "\n".join(lines), visible
 
 
 @router.websocket("/voice/live")
@@ -293,9 +516,10 @@ async def voice_live(ws: WebSocket) -> None:
         await ws.send_json({"type": "error", "text": str(exc.detail)})
         await ws.close(code=1008)
         return
-    except Exception:
+    except Exception as exc:
         logger.exception("Live voice session failed to start")
-        await ws.send_json({"type": "error", "text": "Voice session failed to start"})
+        detail = " ".join(str(exc).split())[:160] or "voice session failed to start"
+        await ws.send_json({"type": "error", "text": "Voice session failed to start: " + detail})
         await ws.close(code=1011)
         return
 
@@ -325,7 +549,28 @@ async def voice_live(ws: WebSocket) -> None:
             if kind in {"barge", "interrupt"}:
                 await session.interrupt()
             elif kind == "say":
-                session.submit_text(str(payload.get("text") or ""))
+                text = str(payload.get("text") or "")
+                mode = str(payload.get("mode") or "")
+                if text.startswith("/"):
+                    session.handle_command(text)
+                else:
+                    agent_text, shown = await _voice_prompt_with_files(
+                        text,
+                        profile=profile,
+                        conversation_id=str(getattr(session, "conversation_id", "") or ""),
+                    )
+                    session.submit_text(agent_text, mode, shown=shown)
+            elif kind == "mode":
+                chosen = session.set_execution_mode(str(payload.get("mode") or "auto"))
+                await ws.send_json({"type": "cue", "state": "mode", "text": chosen})
+            elif kind == "command":
+                session.handle_command(str(payload.get("text") or ""))
+            elif kind == "plan":
+                session.decide_plan(
+                    str(payload.get("id") or ""),
+                    str(payload.get("choice") or ""),
+                    str(payload.get("feedback") or ""),
+                )
             elif kind == "tool":
                 session.decide_tool(str(payload.get("id") or ""), bool(payload.get("allow")))
             elif kind == "device":
@@ -339,11 +584,9 @@ async def voice_live(ws: WebSocket) -> None:
                 rooms.drop(profile, user)
                 session.close()
                 return
-            elif kind == "new":
-                ended = True
-                rooms.drop(profile, user)
-                session.discard_story()
-                return
+            elif kind in {"new", "switch"}:
+                requested = str(payload.get("conversation_id") or "").strip()
+                session.begin_conversation(requested, announce=False)
 
     reader = __import__("asyncio").create_task(inbound(), name="holix-voice-in")
     try:
@@ -376,7 +619,7 @@ async def _send_event(ws: WebSocket, event: VoiceEvent) -> None:
     }
     if event.tool_name:
         payload["name"] = event.tool_name
-    if event.type == "tool":
+    if event.type in {"tool", "plan"}:
         payload["id"] = event.tool_id
         payload["args"] = event.tool_args
     if event.type == "device":

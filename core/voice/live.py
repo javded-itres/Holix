@@ -93,7 +93,7 @@ class EndpointDetector:
     frame_ms: int = 20
     start_frames: int = 3
     barge_frames: int = 6
-    end_silence_ms: int = 550
+    end_silence_ms: int = 1200
     max_utterance_ms: int = 30_000
     last_rms: float = 0.0
     _pending: bytearray = field(default_factory=bytearray)
@@ -221,7 +221,7 @@ class LiveVoiceSession:
         conversation_id: str = "voice",
         speaker: VoiceSpeaker | None = None,
         speech_rms: float = 180.0,
-        end_silence_ms: int = 550,
+        end_silence_ms: int = 1200,
         start_frames: int = 3,
         barge_frames: int = 6,
         adaptive: bool = True,
@@ -252,6 +252,7 @@ class LiveVoiceSession:
         self._device_wait: dict[str, asyncio.Future[str]] = {}
         self._stop_listen: asyncio.Task[None] | None = None
         self._pending_tools: set[str] = set()
+        self._pending_plans: set[str] = set()
         self._tool_listener: object | None = None
         self._media_listener: object | None = None
         self._shown_media: set[str] = set()
@@ -259,18 +260,44 @@ class LiveVoiceSession:
         self._story: list[VoiceEvent] = []
         self._tool_events: dict[str, VoiceEvent] = {}
         self._story_path: object | None = None
+        self._story_owner: tuple[str, str] | None = None
         self._worker: asyncio.Task[None] | None = None
         self._event_consumers = 0
         self._fanout = threading.Lock()
-        self._watch_tools()
-        self._watch_media()
+        self.execution_mode = ""
+        try:
+            self._watch_tools()
+        except Exception:
+            logger.exception("Voice session could not watch tool confirmations")
+        try:
+            self._watch_media()
+        except Exception:
+            logger.exception("Voice session could not watch generated media")
 
     def push_pcm(self, pcm: bytes) -> None:
         if pcm and not self._closed:
             self._audio.put_nowait(pcm)
 
-    def submit_text(self, text: str) -> None:
-        """Start a turn from typed text. The microphone is not required."""
+    def set_execution_mode(self, mode: str) -> str:
+        """Pin chat, react, plan, or hybrid. Empty and auto follow the utterance."""
+        cleaned = (mode or "").strip().lower().replace("-", "_")
+        if cleaned in {"plan", "planning"}:
+            cleaned = "plan_and_execute"
+        if cleaned in {"", "auto"}:
+            cleaned = ""
+        if cleaned not in {"", "chat", "react", "plan_and_execute", "hybrid"}:
+            return self.execution_mode or "auto"
+        self.execution_mode = cleaned
+        if hasattr(self.hooks, "forced_mode"):
+            self.hooks.forced_mode = cleaned
+        return cleaned or "auto"
+
+    def submit_text(self, text: str, mode: str = "", shown: str = "") -> None:
+        """Start a turn from typed text. The microphone is not required.
+
+        ``shown`` is the chat line. ``text`` is what the agent reads, including
+        a vision description of attached photos.
+        """
         cleaned = text.strip()
         if not cleaned or self._closed:
             return
@@ -279,7 +306,48 @@ class LiveVoiceSession:
         if is_stop_command(cleaned):
             asyncio.create_task(self._barge(reset_detector=True))
             return
-        self._begin_turn(b"", text=cleaned)
+        if mode:
+            self.set_execution_mode(mode)
+        self._begin_turn(b"", text=cleaned, shown=(shown or "").strip())
+
+    def decide_plan(self, review_id: str, choice: str, feedback: str = "") -> bool:
+        """Answer a plan review the same way the Telegram client does."""
+        from core.plan_review.review_guard import PlanReviewChoice, get_plan_review_guard
+
+        mapping = {
+            "confirm": PlanReviewChoice.CONFIRM_STEP,
+            "confirm_step": PlanReviewChoice.CONFIRM_STEP,
+            "auto": PlanReviewChoice.AUTO_EXECUTE,
+            "auto_execute": PlanReviewChoice.AUTO_EXECUTE,
+            "refine": PlanReviewChoice.REFINE,
+            "reject": PlanReviewChoice.REJECT,
+            "assumptions": PlanReviewChoice.PROCEED_ASSUMPTIONS,
+        }
+        picked = mapping.get((choice or "").strip().lower())
+        guard = get_plan_review_guard()
+        if picked is None or guard is None:
+            return False
+        return guard.resolve_review(review_id, picked, feedback)
+
+    def handle_command(self, text: str) -> None:
+        """Run a slash command through the same handler Telegram uses."""
+        cmd = (text or "").strip()
+        if not cmd:
+            return
+        asyncio.create_task(self._dispatch_command(cmd))
+
+    async def _dispatch_command(self, cmd: str) -> None:
+        from cli.shared.commands.agent_commands import AgentCommands
+        from cli.shared.slash_input import normalize_slash_input
+
+        from core.voice.command_host import DialogueCommandHost
+
+        host = DialogueCommandHost(self)
+        try:
+            await AgentCommands(host).handle(normalize_slash_input(cmd))
+        except Exception as exc:
+            logger.exception("dialogue command failed")
+            self._emit_now(VoiceEvent(type="agent", text=str(exc), final=True))
 
     def decide_tool(self, tool_id: str, allow: bool) -> bool:
         """Allow or deny a tool the dialogue page is showing."""
@@ -410,6 +478,56 @@ class LiveVoiceSession:
         except OSError:
             logger.debug("Could not save the voice dialogue", exc_info=True)
 
+    def begin_conversation(self, new_id: str, *, announce: bool = True) -> str:
+        """Start a real agent session. Clearing the chat is not enough."""
+        import re
+        import time
+
+        raw = re.sub(r"[^A-Za-z0-9._:-]+", "-", (new_id or "").strip()).strip("-")[:80]
+        if not raw:
+            raw = f"voice-{int(time.time())}"
+        if raw == self.conversation_id:
+            return raw
+        self.save_story()
+        self._cancel.set()
+        if self._turn is not None and not self._turn.done():
+            self._turn.cancel()
+        self._cancel = asyncio.Event()
+        self.conversation_id = raw
+        self._tools_running = 0
+        with self._fanout:
+            self._story.clear()
+            self._pending_tools.clear()
+            self._pending_plans.clear()
+            self._tool_events.clear()
+        owner = self._story_owner
+        if owner is not None:
+            from core.voice.rooms import story_path
+
+            self._story_path = story_path(owner[0], owner[1], raw)
+            self.load_story()
+        try:
+            from types import SimpleNamespace
+
+            from cli.shared.session_workspace import pin_conversation_to_workspace_root
+
+            pin_conversation_to_workspace_root(
+                SimpleNamespace(
+                    profile=getattr(self.hooks, "_profile", "default"),
+                    agent=getattr(self.hooks, "_agent", None),
+                ),
+                raw,
+            )
+        except Exception:
+            logger.debug("Could not pin the new dialogue", exc_info=True)
+        if announce:
+            for event in self.replay():
+                self._emit_now(event, remember=False)
+        self._emit_now(VoiceEvent(type="cue", text=raw, state="session"))
+        self.state = "listening"
+        self._emit_now(VoiceEvent(type="state", state="listening"))
+        return raw
+
     def discard_story(self) -> None:
         """Erase the saved dialogue. The next connection starts empty."""
         with self._fanout:
@@ -454,8 +572,24 @@ class LiveVoiceSession:
             return
 
         def on_event(event: object) -> None:
+            from core.plan_review.review_events import PlanReviewRequestEvent
             from core.security.confirmation_events import ConfirmationRequestEvent
 
+            if isinstance(event, PlanReviewRequestEvent):
+                review_id = (event.review_id or "").strip()
+                if review_id:
+                    self._pending_plans.add(review_id)
+                body = (event.rendered_markdown or event.reasoning or "").strip()
+                self._emit_now(
+                    VoiceEvent(
+                        type="plan",
+                        text=body,
+                        tool_id=review_id,
+                        tool_name=(event.phase or "approval").strip() or "approval",
+                        tool_args=str(event.step_count or 0),
+                    )
+                )
+                return
             if not isinstance(event, ConfirmationRequestEvent):
                 return
             if event.conversation_id != self.conversation_id:
@@ -674,11 +808,12 @@ class LiveVoiceSession:
         if event.type in {"transcript", "media"} or (event.type == "agent" and event.final):
             self.save_story()
 
-    def _emit_now(self, event: VoiceEvent) -> None:
+    def _emit_now(self, event: VoiceEvent, *, remember: bool = True) -> None:
         with self._fanout:
             if self._closed:
                 return
-            self._remember(event)
+            if remember:
+                self._remember(event)
             subscribers = list(self._subscribers)
             # A phone call reads ``_events``. A browser reads its own queue.
             # Audio for a tab that is gone is dropped: the story keeps the words.
@@ -768,21 +903,28 @@ class LiveVoiceSession:
         logger.info("voice stop command")
         await self._barge(reset_detector=True)
 
-    def _begin_turn(self, pcm: bytes, *, text: str | None = None) -> None:
+    def _begin_turn(self, pcm: bytes, *, text: str | None = None, shown: str = "") -> None:
         self._cancel.set()
         if self._turn is not None and not self._turn.done():
             self._turn.cancel()
         self._cancel = asyncio.Event()
         cancel = self._cancel
         self._turn = asyncio.create_task(
-            self._turn_body(pcm, cancel, text=text),
+            self._turn_body(pcm, cancel, text=text, shown=shown),
             name="holix-voice-turn",
         )
 
     async def _loop(self) -> None:
         await self._emit(VoiceEvent(type="state", state="listening"))
         while not self._closed:
-            pcm = await self._audio.get()
+            try:
+                pcm = await asyncio.wait_for(self._audio.get(), timeout=3.5)
+            except TimeoutError:
+                if self._closed or not self.detector._in_speech:
+                    continue
+                # Only a long gap means the phone really stopped. A short stall
+                # used to close the phrase after the first words.
+                pcm = bytes(self.sample_rate * 2 * 1300 // 1000)
             if pcm is None or self._closed:
                 break
             # A real voice cuts the agent while it thinks or speaks.
@@ -794,20 +936,11 @@ class LiveVoiceSession:
                 for kind, utterance in self.detector.feed(pcm, interrupt=True):
                     if kind == "end" and utterance:
                         self._listen_for_stop(utterance)
-            elif turn_busy or self._playing() or self.state == "speaking":
-                self._hold_mic = False
-                for kind, utterance in self.detector.feed(pcm, interrupt=True):
-                    if kind == "start":
-                        await self._barge(reset_detector=False)
-                        self.state = "hearing"
-                        logger.info("voice barge rms=%.0f", self.detector.last_rms)
-                        await self._emit(VoiceEvent(type="state", state="hearing"))
-                    elif kind == "end" and utterance:
-                        logger.info("voice utterance bytes=%s", len(utterance))
-                        if not await self._caller_allowed(utterance):
-                            await self._reject_voice()
-                            continue
-                        self._begin_turn(utterance)
+            elif self._playing() or self.state == "speaking" or turn_busy:
+                # The open microphone keeps sending after the phrase, and the
+                # loudspeaker comes back into it. Neither one may cancel the
+                # reply, or the caller hears silence.
+                self.detector.reset()
             else:
                 self._hold_mic = False
                 for kind, utterance in self.detector.feed(pcm, interrupt=False):
@@ -833,6 +966,7 @@ class LiveVoiceSession:
         cancel: asyncio.Event,
         *,
         text: str | None = None,
+        shown: str = "",
     ) -> None:
         from core.voice.session_scope import bind_voice_session, reset_voice_session
 
@@ -852,7 +986,7 @@ class LiveVoiceSession:
                 self.state = "listening"
                 await self._emit(VoiceEvent(type="state", state="listening"))
                 return
-            await self._emit(VoiceEvent(type="transcript", text=text, final=True))
+            await self._emit(VoiceEvent(type="transcript", text=(shown or text), final=True))
             from core.voice.speech import plain_speech, split_for_voice
 
             pending = ""
@@ -892,6 +1026,7 @@ class LiveVoiceSession:
             if cancel.is_set() or self._closed:
                 return
             await self._emit(VoiceEvent(type="agent", text="", final=True))
+            self.detector.reset()
             self.state = "listening"
             await self._emit(VoiceEvent(type="state", state="listening"))
         except asyncio.CancelledError:

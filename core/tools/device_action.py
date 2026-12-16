@@ -7,7 +7,18 @@ from typing import Any
 
 from core.tools.base import BaseTool
 
-_ACTIONS = ("call", "sms", "camera", "photo", "contacts", "notify", "location", "share", "open")
+_ACTIONS = (
+    "call",
+    "sms",
+    "camera",
+    "photo",
+    "contacts",
+    "notify",
+    "location",
+    "share",
+    "open",
+    "files",
+)
 
 
 class DeviceActionTool(BaseTool):
@@ -18,9 +29,12 @@ class DeviceActionTool(BaseTool):
         self.name = "device_action"
         self.description = (
             "Use the Holix app on the phone or Mac that is in this live dialogue. "
-            "Actions: call, sms, camera, photo, contacts, notify, location, share, open. "
+            "Actions: call, sms, camera, photo, contacts, notify, location, share, open, files. "
             "call and sms need number. notify and share need text. open needs url. "
-            "contacts may use query. The person confirms the action on the device."
+            "files lists, reads, and writes the device filesystem the app can see. "
+            "files needs op: roots, list, read, or write. list and read need path. "
+            "write needs path and text. contacts may use query. "
+            "The person confirms the action on the device."
         )
         self.risk_level = "high"
         self.parameters = {
@@ -31,6 +45,8 @@ class DeviceActionTool(BaseTool):
                 "text": {"type": "string"},
                 "query": {"type": "string"},
                 "url": {"type": "string"},
+                "op": {"type": "string", "enum": ["roots", "list", "read", "write"]},
+                "path": {"type": "string"},
             },
             "required": ["action"],
         }
@@ -47,7 +63,7 @@ class DeviceActionTool(BaseTool):
             return "Это действие работает в приложении Holix, пока открыт диалог."
         payload = {
             key: str(kwargs.get(key) or "").strip()
-            for key in ("number", "text", "query", "url")
+            for key in ("number", "text", "query", "url", "op", "path")
             if str(kwargs.get(key) or "").strip()
         }
         result = await request(action, payload)
