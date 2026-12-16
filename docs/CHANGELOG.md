@@ -2,10 +2,16 @@
 
 ## Unreleased
 
+## 1.1.25 — 2026-12-16
+
 ### Added
 
 - **Agent framework surface** — `core.framework` re-exports `BaseTool` and `AgentExtensionBase`, builds an agent with `build_agent`, and describes the slash-command host. A `requires_holix` or SDK API mismatch is logged and the extension still loads. `memory_path` chooses the memory directory. `auto_skills=False` skips skill proposals for that agent, including its sub-agents. A framework agent does not start the TUI, Telegram, MAX, or voice. `extensions=[...]` still joins that agent's turn. External packages import `holix.core` (the same modules as `core`). See `docs/en/FRAMEWORK.md` and `docs/ru/FRAMEWORK.md`.
 - **Live voice dialogue** — the turn runs the tool loop unless the page pins `chat`. Slash commands use the same handler as Telegram. Each conversation keeps its own transcript. The page can upload a photo or document, bind Telegram and MAX user ids to the dialogue profile, and answer a plan review. `device_action` can share text, open a URL, and read or write files the app can see. While the agent thinks or speaks, the microphone does not cut the turn. A phrase waits about 1.2 s of silence before it ends. See `docs/en/VOICE_LIVE.md` and `docs/ru/VOICE_LIVE.md`.
+
+### Changed
+
+- **holix-sdk** — the Holix package depends on `holix-sdk==0.1.1`.
 
 ### Fixed
 

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "Holix"
-version = "1.1.24"
+version = "1.1.25"
 description = "Self-improving AI agent with memory, skills, MCP, CLI, and TUI"
 readme = "README.md"
 license = "MIT"
@@ -51,7 +51,7 @@ dependencies = [
     "croniter>=2.0.0",
     "cryptography>=48.0.0",
     "argon2-cffi>=25.1.0",
-    "holix-sdk==0.1.0",
+    "holix-sdk==0.1.1",
     "httpx>=0.27.0",
 ]
 
