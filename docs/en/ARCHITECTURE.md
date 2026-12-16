@@ -80,7 +80,7 @@ Tools: `save_agent_soul`, `save_user_profile` in `core/tools/profile_identity.py
 ## Extension points
 
 - **Events** — subscribe to `AgentEventBus` for UI, logging, metrics without changing the loop
-- **Tools** — subclass `BaseTool`, register in `core/tools/registry.py`
+- **Tools** — subclass `BaseTool` from `core.framework` (the same class as `core.tools.base.BaseTool`) and register it with `register_tools` on an agent extension. Do not edit `core/tools/registry.py`. See [FRAMEWORK.md](FRAMEWORK.md).
 - **Skills** — markdown under `data/skills/`; hub bundles under `data/skills/_hub/`
 - **MCP** — `mcp_<server>_<tool>` naming in profile config
 

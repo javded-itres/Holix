@@ -80,7 +80,7 @@ Tools: `save_agent_soul`, `save_user_profile` в `core/tools/profile_identity.py
 ## Точки расширения
 
 - **События** — подписка на `AgentEventBus`
-- **Tools** — `BaseTool` + `core/tools/registry.py`
+- **Tools** — подкласс `BaseTool` из `core.framework` (тот же класс, что `core.tools.base.BaseTool`) и регистрация через `register_tools` расширения. Файл `core/tools/registry.py` не правят. См. [FRAMEWORK.md](FRAMEWORK.md).
 - **Skills** — markdown в `data/skills/`; hub в `data/skills/_hub/`
 - **MCP** — имена `mcp_<server>_<tool>` в config
 

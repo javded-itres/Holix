@@ -7,7 +7,7 @@
 
 Готовые пакеты, ссылки на Git и команды установки: [каталог расширений](EXTENSION_CATALOG.md).
 
-Связанные разделы: [MCP](MCP.md) · [API Gateway](GATEWAY.md) · [Справочник API](GATEWAY_API.md) · [Telegram](TELEGRAM.md) · [MAX](MAX.md) · [CLI](CLI.md)
+Связанные разделы: [Фреймворк агентов](FRAMEWORK.md) · [MCP](MCP.md) · [API Gateway](GATEWAY.md) · [Справочник API](GATEWAY_API.md) · [Telegram](TELEGRAM.md) · [MAX](MAX.md) · [CLI](CLI.md)
 
 ---
 

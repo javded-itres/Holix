@@ -14,6 +14,7 @@ class TelegramExtension(ExtensionBase):
     description = "Telegram bot: setup, run, and gateway management API"
     capabilities = frozenset({CAPABILITY_CLI, CAPABILITY_HTTP})
     permissions = frozenset({"network", "gateway", "tools"})
+    product_host = True
 
     def register_cli(self, root: Any) -> None:
         from cli.commands.telegram import register_telegram_command

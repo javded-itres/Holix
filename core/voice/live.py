@@ -337,8 +337,7 @@ class LiveVoiceSession:
         asyncio.create_task(self._dispatch_command(cmd))
 
     async def _dispatch_command(self, cmd: str) -> None:
-        from cli.shared.commands.agent_commands import AgentCommands
-        from cli.shared.slash_input import normalize_slash_input
+        from holix_sdk.host import AgentCommands, normalize_slash_input
 
         from core.voice.command_host import DialogueCommandHost
 
@@ -478,6 +477,43 @@ class LiveVoiceSession:
         except OSError:
             logger.debug("Could not save the voice dialogue", exc_info=True)
 
+    def _pin_dialogue_workspace(self, conversation_id: str) -> None:
+        """Same pin the TUI uses, without importing the CLI package."""
+        from pathlib import Path
+
+        from core.plugins.hooks import host_bridge_hooks
+        from core.sdd.change_workspace import bind_active_project, drop_active_change
+
+        profile = str(getattr(self.hooks, "_profile", "default") or "default").strip() or "default"
+        agent = getattr(self.hooks, "_agent", None)
+        cfg = getattr(agent, "config", None)
+        raw_root = getattr(cfg, "workspace_root", None) if cfg is not None else None
+        root = None
+        if raw_root:
+            try:
+                path = Path(raw_root).expanduser().resolve()
+            except (OSError, RuntimeError, ValueError):
+                path = None
+            if path is not None and path.is_dir():
+                root = path
+        drop_active_change(profile, conversation_id)
+        pin = host_bridge_hooks.pin_conversation_workspace
+        if pin is not None:
+            try:
+                out = pin(
+                    profile=profile,
+                    conversation_id=conversation_id,
+                    project_id="",
+                    workspace_root=root or Path.cwd(),
+                    projects_svc=None,
+                )
+                if isinstance(out, dict) and out.get("ok"):
+                    return
+            except Exception:
+                logger.debug("dialogue workspace hook failed", exc_info=True)
+        if root is not None:
+            bind_active_project(profile, conversation_id, root, project=".")
+
     def begin_conversation(self, new_id: str, *, announce: bool = True) -> str:
         """Start a real agent session. Clearing the chat is not enough."""
         import re
@@ -507,17 +543,7 @@ class LiveVoiceSession:
             self._story_path = story_path(owner[0], owner[1], raw)
             self.load_story()
         try:
-            from types import SimpleNamespace
-
-            from cli.shared.session_workspace import pin_conversation_to_workspace_root
-
-            pin_conversation_to_workspace_root(
-                SimpleNamespace(
-                    profile=getattr(self.hooks, "_profile", "default"),
-                    agent=getattr(self.hooks, "_agent", None),
-                ),
-                raw,
-            )
+            self._pin_dialogue_workspace(raw)
         except Exception:
             logger.debug("Could not pin the new dialogue", exc_info=True)
         if announce:

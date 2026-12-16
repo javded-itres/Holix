@@ -38,6 +38,7 @@ class AgentServicesProvider(Provider):
             code_mode_wall_timeout_s=getattr(config, "code_mode_wall_timeout_s", None),
             code_mode_max_inner_calls=getattr(config, "code_mode_max_inner_calls", None),
             code_mode_parallel_readonly=getattr(config, "code_mode_parallel_readonly", None),
+            include_product_hosts=bool(getattr(config, "product_hosts", True)),
         )
 
     @provide(scope=Scope.APP)

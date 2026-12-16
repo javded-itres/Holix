@@ -133,8 +133,15 @@ class HolixAgent:
                 workspace_root=self.config.workspace_root,
                 workspace_jail_enabled=self.config.workspace_jail_enabled,
                 profile_name=self.config.profile_name,
+                include_product_hosts=bool(getattr(self.config, "product_hosts", True)),
             ),
         )
+        from core.extensions.cycle import AgentCycle
+
+        self.cycle = AgentCycle()
+        self.extensions_to_register: tuple[Any, ...] = ()
+        if hasattr(self.tools, "bind_cycle"):
+            self.tools.bind_cycle(self.cycle)
         self.loop = AgentLoop(self)
 
         context_window = self._resolve_context_window(self.config.context_window)
@@ -580,10 +587,28 @@ class HolixAgent:
             self._graph = None
             self._execution_mode_last = execution_mode
 
-        if self._use_langgraph:
-            return await self._run_with_graph(user_input, conversation_id, execution_mode)
-        else:
-            return await self.loop.run_conversation(user_input, conversation_id)
+        cycle = getattr(self, "cycle", None)
+        if cycle is not None:
+            await cycle.emit_turn(
+                "start",
+                user_input=user_input,
+                conversation_id=conversation_id,
+            )
+        result = ""
+        try:
+            if self._use_langgraph:
+                result = await self._run_with_graph(user_input, conversation_id, execution_mode)
+            else:
+                result = await self.loop.run_conversation(user_input, conversation_id)
+            return result
+        finally:
+            if cycle is not None:
+                await cycle.emit_turn(
+                    "end",
+                    user_input=user_input,
+                    conversation_id=conversation_id,
+                    result=result,
+                )
 
     async def _run_with_graph(
         self,

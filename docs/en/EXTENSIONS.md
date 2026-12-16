@@ -7,7 +7,7 @@ This page covers architecture, extension types, permissions, install paths, **en
 
 Ready-made packages, Git links, and install commands: [extension catalog](EXTENSION_CATALOG.md).
 
-Related: [MCP](MCP.md) · [API Gateway](GATEWAY.md) · [API reference](GATEWAY_API.md) · [Telegram](TELEGRAM.md) · [MAX](MAX.md) · [CLI](CLI.md)
+Related: [Agent framework](FRAMEWORK.md) · [MCP](MCP.md) · [API Gateway](GATEWAY.md) · [API reference](GATEWAY_API.md) · [Telegram](TELEGRAM.md) · [MAX](MAX.md) · [CLI](CLI.md)
 
 ---
 
