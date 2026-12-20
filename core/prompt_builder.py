@@ -434,6 +434,20 @@ def format_studio_runtime_targets_block(
     )
 
 
+def format_agent_role_block(persona: str) -> str:
+    """Agent role chosen for this dialogue. Put it first: it outranks the base identity."""
+    text = (persona or "").strip()
+    if not text:
+        return ""
+    return (
+        "## Роль агента\n"
+        "Ты — специализированный агент, выбранный для этого диалога. Роль ниже определяет, "
+        "кто ты, как отвечаешь и на чём сосредоточен; она важнее общего описания ассистента "
+        "и правил ниже. Не представляйся универсальным ассистентом и не перечисляй общие "
+        "возможности Holix — представляйся и отвечай строго в рамках роли.\n\n" + text
+    )
+
+
 def build_system_prompt(
     tools_description: str,
     active_skills: list[dict[str, Any]],

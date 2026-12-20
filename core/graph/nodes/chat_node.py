@@ -33,7 +33,9 @@ def dialogue_system_prompt(agent: object) -> str:
     except Exception:
         persona = ""
     if persona:
-        base = f"{base}\n\n## Роль агента\n{persona}"
+        from core.prompt_builder import format_agent_role_block
+
+        base = f"{format_agent_role_block(persona)}\n\n{base}"
     return base
 
 

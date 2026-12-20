@@ -47,6 +47,11 @@ def _custom_agent(profile: str, name: str, agent: object | None = None) -> objec
         from core.subagents.registry import is_builtin_subagent
 
         if not is_builtin_subagent(key):
+            logger.warning(
+                "voice agent %r is not registered for profile %r; using the main agent",
+                key,
+                profile,
+            )
             return None
         cfg = getattr(agent, "config", None)
         mcp = dict(getattr(cfg, "mcp_assignments", None) or {})
@@ -240,11 +245,15 @@ class AgentVoiceHooks:
         sample_rate: int,
         cancel: asyncio.Event,
     ) -> AsyncIterator[bytes]:
-        if cancel.is_set() or not text.strip():
+        from core.voice.speech import plain_speech
+
+        # Последний рубеж: эмодзи и «...» не должны дойти до TTS ни от кого.
+        spoken = plain_speech(text)
+        if cancel.is_set() or not spoken:
             return
         from core.voice.profile_settings import dialogue_settings
 
-        blob = await _fetch_tts(text, voice=str(dialogue_settings(self._profile)["voice"]))
+        blob = await _fetch_tts(spoken, voice=str(dialogue_settings(self._profile)["voice"]))
         if cancel.is_set() or not blob:
             return
         from config import settings

@@ -2156,11 +2156,10 @@ def _build_system_prompt_from_state(state: HolixGraphState, agent=None) -> str:
     # regular rules — never replaces them, so tools/memory/todo stay intact.
     agent_role = ""
     try:
+        from core.prompt_builder import format_agent_role_block
         from core.tools.execution_context import get_agent_persona
 
-        persona = get_agent_persona().strip()
-        if persona:
-            agent_role = "## Роль агента\n" + persona
+        agent_role = format_agent_role_block(get_agent_persona())
     except Exception:
         agent_role = ""
     if sub_prompt:
@@ -2171,9 +2170,8 @@ def _build_system_prompt_from_state(state: HolixGraphState, agent=None) -> str:
             parts.append("## Relevant skills\n" + skills_formatted)
         if combined_memories:
             parts.append(str(combined_memories).strip())
-        if agent_role:
-            parts.append(agent_role)
-        return "\n\n".join(parts)
+        prompt = "\n\n".join(parts)
+        return f"{agent_role}\n\n{prompt}" if agent_role else prompt
     persona_name = getattr(agent, "studio_agent_type", None) if agent else None
     persona_prompt = getattr(agent, "studio_persona_prompt", None) if agent else None
     if persona_name in (None, "", "main"):
