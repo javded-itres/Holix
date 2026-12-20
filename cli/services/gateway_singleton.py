@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -113,6 +114,9 @@ def assert_can_start_gateway(
     worker (used at process entry).
     """
     del profile  # signature kept for call-site clarity
+    # Dialogue embeds a private gateway on 127.0.0.1 beside the user's main one.
+    if os.environ.get("HOLIX_ALLOW_PARALLEL_GATEWAY", "").strip().lower() in {"1", "true", "yes"}:
+        return
     conflicts = list_conflicting_gateways(exclude_profile=None, exclude_pid=exclude_pid)
     if not conflicts:
         return
@@ -131,7 +135,9 @@ def other_gateway_summaries(profile: str) -> list[dict]:
             "pid": c.pid,
             "host": c.host,
             "port": c.port,
-            "url": f"http://{c.host}:{c.port}" if c.host is not None and c.port is not None else None,
+            "url": f"http://{c.host}:{c.port}"
+            if c.host is not None and c.port is not None
+            else None,
             "source": c.source,
         }
         for c in list_conflicting_gateways(exclude_profile=profile)

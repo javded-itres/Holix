@@ -2152,6 +2152,17 @@ def _build_system_prompt_from_state(state: HolixGraphState, agent=None) -> str:
             )
     except Exception:
         pass
+    # A custom agent chosen for this dialogue turn adds its role on top of the
+    # regular rules — never replaces them, so tools/memory/todo stay intact.
+    agent_role = ""
+    try:
+        from core.tools.execution_context import get_agent_persona
+
+        persona = get_agent_persona().strip()
+        if persona:
+            agent_role = "## Роль агента\n" + persona
+    except Exception:
+        agent_role = ""
     if sub_prompt:
         parts = [sub_prompt]
         if tools_desc:
@@ -2160,13 +2171,15 @@ def _build_system_prompt_from_state(state: HolixGraphState, agent=None) -> str:
             parts.append("## Relevant skills\n" + skills_formatted)
         if combined_memories:
             parts.append(str(combined_memories).strip())
+        if agent_role:
+            parts.append(agent_role)
         return "\n\n".join(parts)
     persona_name = getattr(agent, "studio_agent_type", None) if agent else None
     persona_prompt = getattr(agent, "studio_persona_prompt", None) if agent else None
     if persona_name in (None, "", "main"):
         persona_name = None
         persona_prompt = None
-    return build_system_prompt(
+    prompt = build_system_prompt(
         tools_description=tools_desc,
         active_skills=relevant_skills,
         skills_formatted=skills_formatted,
@@ -2178,6 +2191,9 @@ def _build_system_prompt_from_state(state: HolixGraphState, agent=None) -> str:
         persona_prompt=persona_prompt,
         allow_adult_content=bool(getattr(agent_config, "allow_adult_content", False)),
     )
+    if agent_role:
+        prompt = f"{prompt}\n\n{agent_role}" if prompt else agent_role
+    return prompt
 
 
 def _build_api_messages(system_prompt, messages, context_manager) -> list:

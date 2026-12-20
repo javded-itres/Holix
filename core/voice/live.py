@@ -57,6 +57,7 @@ class VoiceCue:
     kind: str
     value: str
     name: str = ""
+    detail: str = ""
 
 
 class VoiceHooks(Protocol):
@@ -265,6 +266,10 @@ class LiveVoiceSession:
         self._event_consumers = 0
         self._fanout = threading.Lock()
         self.execution_mode = ""
+        self.text_only = False
+        # Custom agent bound to this dialogue (Agents tab). Voice turns carry no
+        # ``say`` payload, so the binding lives on the session.
+        self.run_agent = ""
         try:
             self._watch_tools()
         except Exception:
@@ -292,11 +297,28 @@ class LiveVoiceSession:
             self.hooks.forced_mode = cleaned
         return cleaned or "auto"
 
-    def submit_text(self, text: str, mode: str = "", shown: str = "") -> None:
+    def set_text_only(self, on: bool) -> None:
+        """Skip speech synthesis. The reply still appears as text."""
+        self.text_only = bool(on)
+
+    def set_run_agent(self, name: str) -> str:
+        """Bind the custom agent used by voice turns of this dialogue."""
+        self.run_agent = (name or "").strip().lower()
+        return self.run_agent
+
+    def submit_text(
+        self,
+        text: str,
+        mode: str = "",
+        shown: str = "",
+        *,
+        run_agent: str = "",
+    ) -> None:
         """Start a turn from typed text. The microphone is not required.
 
         ``shown`` is the chat line. ``text`` is what the agent reads, including
-        a vision description of attached photos.
+        a vision description of attached photos. ``run_agent`` binds a custom
+        agent from the Agents tab to this turn.
         """
         cleaned = text.strip()
         if not cleaned or self._closed:
@@ -308,7 +330,12 @@ class LiveVoiceSession:
             return
         if mode:
             self.set_execution_mode(mode)
-        self._begin_turn(b"", text=cleaned, shown=(shown or "").strip())
+        self._begin_turn(
+            b"",
+            text=cleaned,
+            shown=(shown or "").strip(),
+            run_agent=run_agent or None,
+        )
 
     def decide_plan(self, review_id: str, choice: str, feedback: str = "") -> bool:
         """Answer a plan review the same way the Telegram client does."""
@@ -589,19 +616,103 @@ class LiveVoiceSession:
         self._audio.put_nowait(None)
         self._events.put_nowait(None)
 
+    def pin_workspace(self, raw: str) -> str:
+        """Use this directory for the current dialogue."""
+        from pathlib import Path
+
+        from core.sdd.change_workspace import bind_active_project
+
+        text = (raw or "").strip()
+        if not text:
+            return ""
+        try:
+            root = Path(text).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError):
+            return ""
+        if not root.is_dir():
+            return ""
+        profile = (
+            str(getattr(self.hooks, "_profile", "dialogue") or "dialogue").strip() or "dialogue"
+        )
+        bind_active_project(
+            profile,
+            self.conversation_id,
+            root,
+            project=".",
+            locked=True,
+            force=True,
+            replace_worktree=True,
+        )
+        return str(root)
+
+    def decide_ask(self, request_id: str, text: str) -> bool:
+        """Return the desktop answer for an ask_user form."""
+        request_id = (request_id or "").strip()
+        if not request_id:
+            return False
+        agent = getattr(self.hooks, "_agent", None)
+        bridge = getattr(getattr(agent, "subagents", None), "interactions", None)
+        if bridge is None or not hasattr(bridge, "resolve_question"):
+            return False
+        return bool(bridge.resolve_question(request_id, text))
+
     def _watch_tools(self) -> None:
-        if not getattr(self.hooks, "confirm_tools", False):
-            return
         agent = getattr(self.hooks, "_agent", None)
         bus = getattr(agent, "events", None)
         if bus is None or not hasattr(bus, "subscribe"):
             return
 
         def on_event(event: object) -> None:
+            from core.agent_events import TodoListUpdatedEvent
             from core.plan_review.review_events import PlanReviewRequestEvent
             from core.security.confirmation_events import ConfirmationRequestEvent
+            from core.subagents.interaction_events import SubAgentQuestionEvent
 
+            if isinstance(event, SubAgentQuestionEvent):
+                cid = (event.conversation_id or "").strip()
+                if cid and cid not in {"default", self.conversation_id}:
+                    return
+                import json
+
+                self._emit_now(
+                    VoiceEvent(
+                        type="ask",
+                        text=(event.question or "").strip(),
+                        tool_id=(event.request_id or "").strip(),
+                        tool_name="ask_user",
+                        tool_args=json.dumps(
+                            {
+                                "reason": event.context or "",
+                                "questions": list(event.questions or []),
+                            },
+                            ensure_ascii=False,
+                        ),
+                    )
+                )
+                return
+            if isinstance(event, TodoListUpdatedEvent):
+                if event.conversation_id and event.conversation_id != self.conversation_id:
+                    return
+                import json
+
+                from core.runtime.todo_list import format_todo_summary, items_as_dicts
+
+                rows = items_as_dicts(event.todos)
+                self._emit_now(
+                    VoiceEvent(
+                        type="cue",
+                        text=format_todo_summary(rows) or "cleared",
+                        state="todo",
+                        tool_args=json.dumps(rows, ensure_ascii=False),
+                    )
+                )
+                return
             if isinstance(event, PlanReviewRequestEvent):
+                if not getattr(self.hooks, "confirm_tools", False):
+                    return
+                # A parallel tab must not get another conversation's approval card.
+                if event.conversation_id and event.conversation_id != self.conversation_id:
+                    return
                 review_id = (event.review_id or "").strip()
                 if review_id:
                     self._pending_plans.add(review_id)
@@ -617,6 +728,8 @@ class LiveVoiceSession:
                 )
                 return
             if not isinstance(event, ConfirmationRequestEvent):
+                return
+            if not getattr(self.hooks, "confirm_tools", False):
                 return
             if event.conversation_id != self.conversation_id:
                 return
@@ -929,14 +1042,23 @@ class LiveVoiceSession:
         logger.info("voice stop command")
         await self._barge(reset_detector=True)
 
-    def _begin_turn(self, pcm: bytes, *, text: str | None = None, shown: str = "") -> None:
+    def _begin_turn(
+        self,
+        pcm: bytes,
+        *,
+        text: str | None = None,
+        shown: str = "",
+        run_agent: str | None = None,
+    ) -> None:
         self._cancel.set()
         if self._turn is not None and not self._turn.done():
             self._turn.cancel()
         self._cancel = asyncio.Event()
         cancel = self._cancel
+        # Voice turns have no payload: fall back to the agent bound to the dialogue.
+        agent_name = self.run_agent if run_agent is None else run_agent
         self._turn = asyncio.create_task(
-            self._turn_body(pcm, cancel, text=text, shown=shown),
+            self._turn_body(pcm, cancel, text=text, shown=shown, run_agent=agent_name),
             name="holix-voice-turn",
         )
 
@@ -993,6 +1115,7 @@ class LiveVoiceSession:
         *,
         text: str | None = None,
         shown: str = "",
+        run_agent: str = "",
     ) -> None:
         from core.voice.session_scope import bind_voice_session, reset_voice_session
 
@@ -1016,7 +1139,13 @@ class LiveVoiceSession:
             from core.voice.speech import plain_speech, split_for_voice
 
             pending = ""
-            async for delta in self.hooks.reply(text, self.conversation_id, cancel):
+            # Keep the historical three-argument call unless an agent is bound:
+            # host-provided hook implementations may not know the new keyword.
+            if run_agent:
+                deltas = self.hooks.reply(text, self.conversation_id, cancel, run_agent=run_agent)
+            else:
+                deltas = self.hooks.reply(text, self.conversation_id, cancel)
+            async for delta in deltas:
                 if cancel.is_set() or self._closed:
                     return
                 if isinstance(delta, VoiceCue):
@@ -1027,6 +1156,7 @@ class LiveVoiceSession:
                             text=delta.value,
                             state=delta.kind,
                             tool_name=delta.name,
+                            tool_args=delta.detail,
                         )
                     )
                     continue
@@ -1069,6 +1199,8 @@ class LiveVoiceSession:
                 self._tools_running = 0
 
     async def _speak(self, text: str, cancel: asyncio.Event) -> None:
+        if self.text_only:
+            return
         if not self._playing() and self.state != "thinking":
             self.state = "thinking"
             await self._emit(VoiceEvent(type="state", state="thinking"))
@@ -1077,6 +1209,8 @@ class LiveVoiceSession:
                 return
             # One clip per sentence. Interrupt is allowed only after this
             # buffer is on its way to the speaker.
+            if self.text_only:
+                return
             self._mark_audible(chunk)
             if self.state != "speaking":
                 self.state = "speaking"

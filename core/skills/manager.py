@@ -111,6 +111,17 @@ class SkillsManager:
         return dict(getattr(self._config, "skill_assignments", None) or {})
 
     def is_allowed_for_agent(self, skill: dict[str, Any], agent_slot: str = "main") -> bool:
+        # A custom agent bound to this dialogue turn may narrow the skill set.
+        # Applied before the slot rules: main bypasses skill_assignments, so the
+        # per-run allowlist has to be an explicit filter.
+        try:
+            from core.tools.execution_context import get_skill_allowlist_override
+
+            allowed = get_skill_allowlist_override()
+        except Exception:
+            allowed = None
+        if allowed is not None and str(skill.get("name") or "") not in allowed:
+            return False
         return is_skill_allowed_for_agent(skill, agent_slot, self.skill_assignments)
 
     def filter_skills_for_agent(

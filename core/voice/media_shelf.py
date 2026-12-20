@@ -6,7 +6,7 @@ import re
 import secrets
 from pathlib import Path
 
-_SAVED = re.compile(r"Saved (image|video):\s+(\S+)", re.IGNORECASE)
+_SAVED = re.compile(r"Saved (image|video):\s+(.+)", re.IGNORECASE)
 _TOKEN = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 _IMAGE = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 _VIDEO = {".mp4", ".webm", ".mov", ".m4v"}
@@ -42,7 +42,7 @@ def saved_media(body: str) -> list[tuple[str, Path]]:
     found: list[tuple[str, Path]] = []
     seen: set[str] = set()
     for match in _SAVED.finditer(body or ""):
-        raw = match.group(2).strip().strip("`").rstrip(".,;")
+        raw = match.group(2).strip().strip("`").splitlines()[0].strip().rstrip(".,;")
         path = Path(raw)
         key = str(path)
         if key in seen:

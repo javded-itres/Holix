@@ -415,6 +415,45 @@ async def test_voice_transcriber_falls_back_when_hub_rejects_audio(
 
 
 @pytest.mark.asyncio
+async def test_voice_transcriber_falls_back_when_hub_will_not_proxy_speech(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    audio = tmp_path / "voice.wav"
+    audio.write_bytes(b"fake-audio")
+    body = (
+        '{"error":{"message":"голос через hub не проксируется. '
+        'Подключите локальный бэкенд (тип vLLM) с URL сервера речи."}}'
+    )
+    monkeypatch.setattr(
+        "integrations.telegram.voice_handler.aiohttp.ClientSession",
+        lambda *a, **k: _session_with_status(400, body)(),
+    )
+    monkeypatch.setattr(
+        "integrations.telegram.voice_handler.faster_whisper_available",
+        lambda: True,
+    )
+
+    def fake_local(path: str, config: WhisperConfig) -> str:
+        assert path == str(audio)
+        assert config.backend == "local"
+        return "локально"
+
+    monkeypatch.setattr(
+        "integrations.telegram.voice_handler._transcribe_local_sync",
+        fake_local,
+    )
+    cfg = WhisperConfig(
+        api_key="sk-test",
+        base_url="https://hub.mikrollm.ru",
+        model="gigaam-v3-e2e-rnnt",
+        backend="litellm",
+    )
+    text = await VoiceTranscriber(cfg).transcribe(str(audio), suffix=".wav")
+    assert text == "локально"
+
+
+@pytest.mark.asyncio
 async def test_voice_transcriber_keeps_api_errors(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,

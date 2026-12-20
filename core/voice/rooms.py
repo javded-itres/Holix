@@ -30,32 +30,47 @@ def story_path(profile: str, user: str, conversation_id: str = ""):
 
 
 class DialogueRooms:
-    """Sessions that outlive one browser tab."""
+    """Sessions that outlive one browser tab.
+
+    Without a conversation id there is one room per user, so a refresh rejoins
+    the same dialogue. With an id, each chat keeps its own live run.
+    """
 
     def __init__(self) -> None:
-        self._rooms: dict[tuple[str, str], LiveVoiceSession] = {}
+        self._rooms: dict[tuple[str, ...], LiveVoiceSession] = {}
+
+    @staticmethod
+    def _key(profile: str, user: str, conversation_id: str = "") -> tuple[str, ...]:
+        base = ((profile or "default").strip() or "default", (user or "local").strip() or "local")
+        conversation = (conversation_id or "").strip()
+        if not conversation:
+            return base
+        return (base[0], base[1], conversation)
 
     async def acquire(
         self,
         profile: str,
         user: str,
         factory: Callable[[], Awaitable[LiveVoiceSession]],
+        conversation_id: str = "",
     ) -> LiveVoiceSession:
-        key = ((profile or "default").strip() or "default", (user or "local").strip() or "local")
+        key = self._key(profile, user, conversation_id)
         current = self._rooms.get(key)
         if current is not None and not current.closed:
             return current
         session = await factory()
-        session._story_owner = key
-        session._story_path = story_path(key[0], key[1], getattr(session, "conversation_id", ""))
+        owner = (key[0], key[1])
+        session._story_owner = owner
+        session._story_path = story_path(
+            owner[0], owner[1], getattr(session, "conversation_id", "") or conversation_id
+        )
         session.load_story()
         session.ensure_started()
         self._rooms[key] = session
         return session
 
-    def drop(self, profile: str, user: str) -> None:
-        key = ((profile or "default").strip() or "default", (user or "local").strip() or "local")
-        self._rooms.pop(key, None)
+    def drop(self, profile: str, user: str, conversation_id: str = "") -> None:
+        self._rooms.pop(self._key(profile, user, conversation_id), None)
 
 
 rooms = DialogueRooms()

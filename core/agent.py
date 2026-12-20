@@ -307,14 +307,25 @@ class HolixAgent:
             self._event_context.plan_id = plan_id
 
     def stamp_event(self, event: AgentEvent) -> AgentEvent:
-        """Apply conversation_id / run_id / plan_id from the active run."""
+        """Apply conversation_id / run_id / plan_id from the active run.
+
+        One agent is shared by every dialogue of a profile, so a concurrent
+        ``begin_run`` overwrites ``_event_context`` while the previous run is
+        still in flight. A producer (graph node, tool loop) already names its
+        own run in ``conversation_id``; the bus bridge and voice sessions route
+        by that field, so overwriting it with the newest run's id moved an
+        in-flight event into the other conversation's stream. Keep the
+        producer's id and stamp only the ids that belong to this run.
+        """
         ctx = self._event_context
         if not ctx:
             return event
-        event.conversation_id = ctx.conversation_id
-        event.run_id = ctx.run_id
-        if ctx.plan_id:
-            event.plan_id = ctx.plan_id
+        if not (event.conversation_id or "").strip() or event.conversation_id == "default":
+            event.conversation_id = ctx.conversation_id
+        if event.conversation_id == ctx.conversation_id:
+            event.run_id = ctx.run_id
+            if ctx.plan_id:
+                event.plan_id = ctx.plan_id
         return event
 
     def emit(self, event: AgentEvent) -> None:

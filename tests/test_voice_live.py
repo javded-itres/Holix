@@ -111,6 +111,20 @@ async def test_utterance_is_transcribed_and_spoken() -> None:
 
 
 @pytest.mark.asyncio
+async def test_text_only_keeps_the_reply_and_skips_speech() -> None:
+    hooks = ScriptHooks(["Ответ текстом. "])
+    session = LiveVoiceSession(hooks, end_silence_ms=100, start_frames=2, barge_frames=2)
+    session.set_text_only(True)
+    task = asyncio.create_task(_collect(session, "final"))
+    await asyncio.sleep(0.02)
+    session.submit_text("привет")
+    events = await task
+    assert any(event.type == "agent" and "Ответ текстом" in event.text for event in events)
+    assert not any(event.type == "audio" for event in events)
+    assert hooks.spoken == []
+
+
+@pytest.mark.asyncio
 async def test_voice_while_playing_does_not_cut_the_reply() -> None:
     class LongSpeak(ScriptHooks):
         async def synthesize(self, text, sample_rate, cancel):
@@ -712,3 +726,34 @@ async def test_begin_conversation_keeps_each_story(tmp_path, monkeypatch) -> Non
     assert [row["text"] for row in first] == ["первый"]
     assert [row["text"] for row in second] == ["второй"]
     session.close()
+
+
+@pytest.mark.asyncio
+async def test_parallel_rooms_keep_both_conversations(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("HOLIX_HOME", str(tmp_path))
+    from core.voice.rooms import DialogueRooms
+
+    book = DialogueRooms()
+    opened: list[LiveVoiceSession] = []
+
+    async def factory(name: str):
+        async def build() -> LiveVoiceSession:
+            session = LiveVoiceSession(ScriptHooks(["ок"]), conversation_id=name)
+            opened.append(session)
+            return session
+
+        return build
+
+    try:
+        first = await book.acquire("default", "local", await factory("voice-a"), "voice-a")
+        second = await book.acquire("default", "local", await factory("voice-b"), "voice-b")
+        assert first is not second
+        assert first.conversation_id == "voice-a"
+        assert second.conversation_id == "voice-b"
+        again = await book.acquire("default", "local", await factory("voice-a"), "voice-a")
+        assert again is first
+        book.drop("default", "local", "voice-a")
+        assert book._rooms.get(("default", "local", "voice-b")) is second
+    finally:
+        for session in opened:
+            session.close()

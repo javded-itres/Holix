@@ -61,6 +61,15 @@ async def plan_review_node(state: HolixGraphState, config: RunnableConfig) -> di
             "final_response": "No plan was generated.",
         }
 
+    try:
+        from core.security.confirmation import autonomous_enabled
+
+        if autonomous_enabled():
+            logger.info("Plan review: autonomous mode, auto-executing")
+            return {"plan_status": "auto_execute"}
+    except Exception:
+        pass
+
     # Check config: if plan review is disabled, auto-execute
     # (this is an explicit config choice, so auto-execute is appropriate)
     try:
@@ -122,9 +131,7 @@ async def plan_review_node(state: HolixGraphState, config: RunnableConfig) -> di
             pname = profile_name_from_agent(agent) if agent else "default"
             agent.emit(
                 ThinkingEvent(
-                    message=live_plan_phase(
-                        pname, "phase_waiting_review", steps=len(plan_steps)
-                    ),
+                    message=live_plan_phase(pname, "phase_waiting_review", steps=len(plan_steps)),
                     conversation_id=conversation_id,
                 )
             )
@@ -145,10 +152,13 @@ async def plan_review_node(state: HolixGraphState, config: RunnableConfig) -> di
     # Emit thinking event for logging
     if agent and hasattr(agent, "emit"):
         from core.agent_events import ThinkingEvent
-        agent.emit(ThinkingEvent(
-            message=f"Plan review: user chose {choice.value}",
-            conversation_id=conversation_id,
-        ))
+
+        agent.emit(
+            ThinkingEvent(
+                message=f"Plan review: user chose {choice.value}",
+                conversation_id=conversation_id,
+            )
+        )
 
     # Keep a stable plan_id so confirm overwrites the draft (not a second file).
     plan_id = str(state.get("plan_id") or "").strip()

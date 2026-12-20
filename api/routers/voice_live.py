@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
+import uuid
 
 from core.voice.hooks import AgentVoiceHooks
 from core.voice.live import LiveVoiceSession, VoiceEvent
@@ -345,6 +347,7 @@ async def session_for_profile(
     conversation_id: str,
     sample_rate: int,
     confirm_tools: bool = False,
+    autonomous: bool = False,
 ) -> LiveVoiceSession:
     """Live session for a gateway profile. Used by the WebSocket and by AudioSocket."""
     from core.gateway.profile_registry import ProfileAgentRegistry
@@ -364,6 +367,7 @@ async def session_for_profile(
             profile=profile or "default",
             locks=locks,
             confirm_tools=confirm_tools,
+            autonomous=autonomous,
         ),
         sample_rate=sample_rate,
         output_rate=sample_rate,
@@ -392,6 +396,7 @@ async def open_voice_session(ws: WebSocket) -> tuple[LiveVoiceSession, str, str]
     profile = profile or "default"
     user = _user_id(key_info)
     conversation = (ws.query_params.get("conversation_id") or f"voice-{profile}-{user}").strip()
+    autonomous = (ws.query_params.get("autonomous") or "").strip() == "1"
 
     async def build() -> LiveVoiceSession:
         return await session_for_profile(
@@ -399,35 +404,44 @@ async def open_voice_session(ws: WebSocket) -> tuple[LiveVoiceSession, str, str]
             profile=profile,
             conversation_id=conversation or f"voice-{profile}-{user}",
             sample_rate=rate,
-            confirm_tools=True,
+            confirm_tools=not autonomous,
+            autonomous=autonomous,
         )
 
+    parallel = (ws.query_params.get("parallel") or "").strip() == "1"
+    room_id = conversation if parallel else ""
     last_error: Exception | None = None
     for _attempt in range(2):
         try:
-            session = await rooms.acquire(profile, user, build)
+            session = await rooms.acquire(profile, user, build, room_id)
         except HTTPException:
             raise
         except Exception as exc:
             last_error = exc
-            rooms.drop(profile, user)
+            rooms.drop(profile, user, room_id)
             continue
         requested = (ws.query_params.get("conversation_id") or "").strip()
-        if requested and getattr(session, "conversation_id", "") != requested:
-            rooms.drop(profile, user)
+        if not parallel and requested and getattr(session, "conversation_id", "") != requested:
+            rooms.drop(profile, user, room_id)
             if not session.closed:
                 session.close()
             continue
         worker = getattr(session, "_worker", None)
         if session.closed or (worker is not None and worker.done()):
-            rooms.drop(profile, user)
+            rooms.drop(profile, user, room_id)
             last_error = RuntimeError("voice session stopped")
             continue
+        hooks = getattr(session, "hooks", None)
+        if hooks is not None:
+            hooks.confirm_tools = not autonomous
+            hooks.autonomous = autonomous
+        session.set_text_only((ws.query_params.get("text_only") or "").strip() == "1")
         logger.info(
-            "voice dialogue profile=%s user=%s conversation=%s",
+            "voice dialogue profile=%s user=%s conversation=%s autonomous=%s",
             profile,
             user,
             session.conversation_id,
+            autonomous,
         )
         return session, profile, user
     raise last_error or RuntimeError("voice session failed to start")
@@ -527,6 +541,9 @@ async def voice_live(ws: WebSocket) -> None:
 
     ended = False
     queue, snapshot = session.attach()
+    parallel = (ws.query_params.get("parallel") or "").strip() == "1"
+    # Agent-brief progress and turn events share one socket; serialize the frames.
+    send_lock = asyncio.Lock()
 
     async def inbound() -> None:
         nonlocal ended
@@ -559,7 +576,12 @@ async def voice_live(ws: WebSocket) -> None:
                         profile=profile,
                         conversation_id=str(getattr(session, "conversation_id", "") or ""),
                     )
-                    session.submit_text(agent_text, mode, shown=shown)
+                    session.submit_text(
+                        agent_text,
+                        mode,
+                        shown=shown,
+                        run_agent=str(payload.get("agent") or "").strip(),
+                    )
             elif kind == "mode":
                 chosen = session.set_execution_mode(str(payload.get("mode") or "auto"))
                 await ws.send_json({"type": "cue", "state": "mode", "text": chosen})
@@ -573,6 +595,18 @@ async def voice_live(ws: WebSocket) -> None:
                 )
             elif kind == "tool":
                 session.decide_tool(str(payload.get("id") or ""), bool(payload.get("allow")))
+            elif kind == "ask":
+                session.decide_ask(str(payload.get("id") or ""), str(payload.get("text") or ""))
+            elif kind == "workspace":
+                session.pin_workspace(str(payload.get("text") or ""))
+            elif kind == "agent":
+                # Custom agent for voice turns: they carry no say payload.
+                session.set_run_agent(str(payload.get("name") or ""))
+            elif kind == "text_only":
+                flag = payload.get("on")
+                session.set_text_only(
+                    flag is True or str(flag).strip().lower() in {"1", "true", "yes", "on"}
+                )
             elif kind == "device":
                 session.resolve_device(
                     str(payload.get("id") or ""),
@@ -581,9 +615,15 @@ async def voice_live(ws: WebSocket) -> None:
                 )
             elif kind == "stop":
                 ended = True
-                rooms.drop(profile, user)
+                rooms.drop(
+                    profile,
+                    user,
+                    str(getattr(session, "conversation_id", "") or "") if parallel else "",
+                )
                 session.close()
                 return
+            elif kind == "agents":
+                await _handle_agents(ws, session, profile, payload, lock=send_lock)
             elif kind in {"new", "switch"}:
                 requested = str(payload.get("conversation_id") or "").strip()
                 session.begin_conversation(requested, announce=False)
@@ -591,12 +631,14 @@ async def voice_live(ws: WebSocket) -> None:
     reader = __import__("asyncio").create_task(inbound(), name="holix-voice-in")
     try:
         for event in snapshot:
-            await _send_event(ws, event)
+            async with send_lock:
+                await _send_event(ws, event)
         while True:
             event = await queue.get()
             if event is None:
                 break
-            await _send_event(ws, event)
+            async with send_lock:
+                await _send_event(ws, event)
     except WebSocketDisconnect:
         pass
     finally:
@@ -605,6 +647,381 @@ async def voice_live(ws: WebSocket) -> None:
             session.close()
         else:
             session.detach(queue)
+
+
+async def _agents_send(ws: WebSocket, lock: asyncio.Lock, payload: dict) -> None:
+    async with lock:
+        await ws.send_json(payload)
+
+
+def _agent_error(exc: Exception) -> str:
+    return " ".join(str(exc).split())[:300] or "Ошибка"
+
+
+def _agent_items(profile: str, agent: object) -> list[dict]:
+    """Custom agents from the shared sub-agent registry plus built-in types."""
+    from core.subagents.registry import list_available_subagents
+    from core.subagents.store import SubAgentTypeStore
+
+    items: list[dict] = []
+    custom: dict = {}
+    try:
+        custom = SubAgentTypeStore(profile).load_types()
+    except Exception:
+        logger.debug("custom agent registry unavailable", exc_info=True)
+    for _name, entry in sorted(custom.items()):
+        row = entry.to_dict()
+        row["builtin"] = False
+        items.append(row)
+    try:
+        builtins = list_available_subagents(profile=profile)
+    except Exception:
+        builtins = []
+    for row in builtins:
+        name = str(row.get("name") or "").strip()
+        if not name or name in custom:
+            continue
+        items.append(_builtin_row(profile, name, agent, fallback=str(row.get("description") or "")))
+    return items
+
+
+def _builtin_row(
+    profile: str,
+    name: str,
+    agent: object,
+    *,
+    fallback: str = "",
+) -> dict:
+    """Built-in type merged with its profile overlay and MCP/skill bindings."""
+    from core.subagents.registry import get_subagent_config
+    from core.subagents.store import SubAgentOverlayStore
+
+    cfg = getattr(agent, "config", None)
+    mcp_assign = dict(getattr(cfg, "mcp_assignments", None) or {})
+    skill_assign = dict(getattr(cfg, "skill_assignments", None) or {})
+    base_description = fallback
+    base_tools: list[str] = []
+    try:
+        base = get_subagent_config(name, profile=profile)
+        base_description = str(getattr(base, "description", "") or fallback)
+        base_tools = list(getattr(base, "tools", []) or [])
+    except Exception:
+        pass
+    try:
+        overlay = SubAgentOverlayStore(profile).get(name)
+    except Exception:
+        overlay = None
+    return {
+        "name": name,
+        "description": (
+            overlay.description if overlay and overlay.description else base_description
+        ),
+        "system_prompt": (overlay.system_prompt if overlay and overlay.system_prompt else "") or "",
+        "tools": (list(overlay.tools) if overlay and overlay.tools is not None else base_tools),
+        # Built-ins keep their profile bindings; the tab shows them.
+        "skills": list(skill_assign.get(name) or []),
+        "skills_inherit": name not in skill_assign,
+        "mcp_servers": list(mcp_assign.get(name) or []),
+        "mcp_inherit": name not in mcp_assign,
+        "model_slot": (overlay.model_slot or "") if overlay else "",
+        "builtin": True,
+        "overridden": overlay is not None,
+    }
+
+
+def _agent_catalog(agent: object) -> dict:
+    """Installed MCP servers and skills offered to the Agents editor."""
+    from core.mcp.assign import mcp_server_incomplete
+
+    cfg = getattr(agent, "config", None)
+    defs = getattr(cfg, "mcp_servers", None) or {}
+    servers: list[dict] = []
+    for name, raw in sorted(defs.items()):
+        if mcp_server_incomplete(raw):
+            continue
+        item = {"name": name, "transport": "stdio", "command": "", "url": ""}
+        if isinstance(raw, dict):
+            item["transport"] = str(raw.get("transport") or "stdio")
+            item["command"] = str(raw.get("command") or "")
+            item["url"] = str(raw.get("url") or "")
+        servers.append(item)
+    skills: list[dict] = []
+    try:
+        raw_skills = agent.get_skills() if hasattr(agent, "get_skills") else {}
+    except Exception:
+        raw_skills = {}
+    for name, skill in sorted((raw_skills or {}).items()):
+        skills.append(
+            {
+                "name": name,
+                "description": str((skill or {}).get("description") or ""),
+                "category": str((skill or {}).get("category") or ""),
+            }
+        )
+    return {"servers": servers, "skills": skills}
+
+
+_brief_tasks: dict[tuple[int, str], asyncio.Task] = {}
+
+
+async def _handle_agents(
+    ws: WebSocket,
+    session: object,
+    profile: str,
+    payload: dict,
+    *,
+    lock: asyncio.Lock,
+) -> None:
+    """Agents tab RPC over the voice socket (no new HTTP route / Swift rebuild).
+
+    Ops: ``list``, ``catalog``, ``save``, ``delete``, ``brief``, ``brief_cancel``.
+    """
+    op = str(payload.get("op") or "").strip().lower()
+    agent = getattr(getattr(session, "hooks", None), "_agent", None)
+    if op == "list":
+        items = _agent_items(profile, agent)
+        await _agents_send(ws, lock, {"type": "agents", "op": "list", "items": items})
+        return
+    if op == "catalog":
+        await _agents_send(ws, lock, {"type": "agents", "op": "catalog", **_agent_catalog(agent)})
+        return
+    if op == "save":
+        from core.subagents.registry import get_subagent_config, is_builtin_subagent
+        from core.subagents.store import (
+            CustomSubAgentType,
+            SubAgentOverlayStore,
+            SubAgentTypeStore,
+            sync_custom_type_profile_bindings,
+        )
+
+        item = payload.get("item") if isinstance(payload.get("item"), dict) else {}
+        name = str(item.get("name") or "").strip().lower()
+        try:
+            if is_builtin_subagent(name):
+                # Built-in definitions live in code; the edit is stored as an
+                # overlay, exactly like the TUI sub-agent type manager does.
+                base = get_subagent_config(name, profile=profile)
+                prompt = str(item.get("system_prompt") or "").strip()
+                SubAgentOverlayStore(profile).merge(
+                    name,
+                    description=str(item.get("description") or "").strip() or None,
+                    system_prompt=prompt or None,
+                    tools=[
+                        str(t) for t in (item.get("tools") or base.tools or []) if str(t).strip()
+                    ]
+                    or None,
+                    model_slot=str(item.get("model_slot") or "").strip() or None,
+                )
+                binding = CustomSubAgentType(
+                    name=name,
+                    description=str(item.get("description") or base.description or ""),
+                    system_prompt=prompt or base.system_prompt or "",
+                    tools=list(item.get("tools") or base.tools or []),
+                    skills=[str(s) for s in (item.get("skills") or []) if str(s).strip()],
+                    skills_inherit=bool(item.get("skills_inherit", True)),
+                    mcp_servers=[str(s) for s in (item.get("mcp_servers") or []) if str(s).strip()],
+                    mcp_inherit=bool(item.get("mcp_inherit", True)),
+                    model_slot=str(item.get("model_slot") or ""),
+                )
+                sync_custom_type_profile_bindings(profile, binding)
+                row = _builtin_row(profile, name, agent)
+            else:
+                custom = CustomSubAgentType.from_dict(item)
+                if custom.name in {"main", "default", "inherit", "parent"}:
+                    raise ValueError(f"Имя '{custom.name}' зарезервировано за основным агентом")
+                custom = SubAgentTypeStore(profile).upsert(custom)
+                sync_custom_type_profile_bindings(profile, custom)
+                row = custom.to_dict()
+                row["builtin"] = False
+        except Exception as exc:
+            await _agents_send(
+                ws,
+                lock,
+                {"type": "agents", "op": "saved", "ok": False, "text": _agent_error(exc)},
+            )
+            return
+        await _agents_send(ws, lock, {"type": "agents", "op": "saved", "ok": True, "item": row})
+        return
+    if op == "delete":
+        from core.subagents.registry import is_builtin_subagent
+        from core.subagents.store import (
+            SubAgentOverlayStore,
+            SubAgentTypeStore,
+            cleanup_custom_type_profile_bindings,
+        )
+
+        name = str(payload.get("name") or "").strip().lower()
+        try:
+            if is_builtin_subagent(name):
+                # Delete on a built-in means "reset to defaults".
+                SubAgentOverlayStore(profile).remove(name)
+                cleanup_custom_type_profile_bindings(profile, name)
+            else:
+                removed = SubAgentTypeStore(profile).remove(name)
+                if removed is not None:
+                    cleanup_custom_type_profile_bindings(profile, removed.name)
+        except Exception as exc:
+            await _agents_send(
+                ws,
+                lock,
+                {"type": "agents", "op": "deleted", "ok": False, "text": _agent_error(exc)},
+            )
+            return
+        await _agents_send(
+            ws,
+            lock,
+            {"type": "agents", "op": "deleted", "ok": True, "name": name},
+        )
+        return
+    if op == "brief":
+        req_id = str(payload.get("id") or "").strip() or uuid.uuid4().hex[:8]
+        key = (id(ws), req_id)
+        previous = _brief_tasks.get(key)
+        if previous is not None and not previous.done():
+            previous.cancel()
+        task = asyncio.create_task(
+            _brief_agent(
+                ws,
+                agent,
+                profile,
+                str(payload.get("brief") or "").strip(),
+                str(payload.get("name") or "").strip(),
+                req_id,
+                lock=lock,
+            ),
+            name="holix-agent-brief",
+        )
+        _brief_tasks[key] = task
+
+        def _forget(done: asyncio.Task, key: tuple[int, str] = key) -> None:
+            _brief_tasks.pop(key, None)
+
+        task.add_done_callback(_forget)
+        return
+    if op == "brief_cancel":
+        key = (id(ws), str(payload.get("id") or "").strip())
+        task = _brief_tasks.get(key)
+        if task is not None and not task.done():
+            task.cancel()
+
+
+async def _brief_agent(
+    ws: WebSocket,
+    agent: object,
+    profile: str,
+    brief: str,
+    name: str,
+    req_id: str,
+    *,
+    lock: asyncio.Lock,
+) -> None:
+    """Expand a short brief into a full custom agent, streaming progress."""
+    import time
+
+    from core.subagents.from_description import (
+        _LLM_EXPAND_SYSTEM,
+        build_custom_type_from_brief,
+        expand_system_prompt,
+    )
+    from core.subagents.store import SubAgentTypeStore
+
+    async def send(payload: dict) -> None:
+        try:
+            await _agents_send(ws, lock, {"type": "agents", "op": "brief", "id": req_id, **payload})
+        except Exception:
+            # The tab is gone — stop spending tokens on a prompt nobody sees.
+            raise asyncio.CancelledError() from None
+
+    if len(brief) < 8:
+        await send({"state": "error", "text": "Опишите агента хотя бы одной фразой"})
+        return
+    await send({"state": "start"})
+
+    existing: list[str] = []
+    try:
+        existing = list(SubAgentTypeStore(profile).load_types().keys())
+    except Exception:
+        existing = []
+
+    text = ""
+    started = time.perf_counter()
+    last_usage = None
+    client = getattr(agent, "client", None)
+    model = str(getattr(agent, "model", "") or "")
+    if client is not None and model:
+        try:
+            from core.llm.usage import (
+                emit_llm_call_usage,
+                resolve_usage,
+                usage_dict_from_stream_chunk,
+            )
+
+            messages = [
+                {"role": "system", "content": _LLM_EXPAND_SYSTEM},
+                {
+                    "role": "user",
+                    "content": f"User brief:\n{brief}\n\nWrite the system prompt now.",
+                },
+            ]
+            stream = await client.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=0.4,
+                max_tokens=1800,
+                stream=True,
+            )
+            async for chunk in stream:
+                chunk_usage = usage_dict_from_stream_chunk(chunk)
+                if chunk_usage:
+                    last_usage = chunk_usage
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue
+                piece = getattr(choices[0].delta, "content", "") or ""
+                if not piece:
+                    continue
+                text += piece
+                await send({"state": "delta", "text": piece, "chars": len(text)})
+            usage = resolve_usage(
+                stream_usage=last_usage,
+                messages=messages,
+                completion_text=text,
+                model=model,
+            )
+            emit_llm_call_usage(
+                agent,
+                model=model,
+                step=0,
+                conversation_id="agents",
+                usage=usage,
+                duration_ms=(time.perf_counter() - started) * 1000.0,
+                finish_reason="agent_brief",
+                estimated=last_usage is None,
+                operation_name="agent_brief",
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.info("agent brief LLM failed: %s", exc)
+            text = ""
+
+    generated = text.strip()
+    if len(generated) < 80:
+        # Deterministic fallback: never return an empty role.
+        generated = expand_system_prompt(brief)
+    try:
+        custom = build_custom_type_from_brief(
+            brief,
+            name=name or None,
+            existing_names=existing,
+            system_prompt=generated,
+        )
+    except Exception as exc:
+        await send({"state": "error", "text": _agent_error(exc)})
+        return
+    row = custom.to_dict()
+    row["builtin"] = False
+    await send({"state": "done", "item": row})
 
 
 async def _send_event(ws: WebSocket, event: VoiceEvent) -> None:
@@ -619,7 +1036,9 @@ async def _send_event(ws: WebSocket, event: VoiceEvent) -> None:
     }
     if event.tool_name:
         payload["name"] = event.tool_name
-    if event.type in {"tool", "plan"}:
+    if event.tool_args:
+        payload["args"] = event.tool_args
+    if event.type in {"tool", "plan", "ask"}:
         payload["id"] = event.tool_id
         payload["args"] = event.tool_args
     if event.type == "device":

@@ -610,6 +610,7 @@ SUBAGENT_CONFIRMATION_TIMEOUT_S = 300
 # A live dialogue turn routes a real confirmation to the page.
 # The decision to ask is the same ActionGuard policy as the main agent.
 _voice_tool_confirm: ContextVar[bool] = ContextVar("holix_voice_tool_confirm", default=False)
+_autonomous: ContextVar[bool] = ContextVar("holix_autonomous", default=False)
 
 
 def voice_tool_confirm_scope(enabled: bool = True):
@@ -623,6 +624,19 @@ def reset_voice_tool_confirm(token) -> None:
 
 def voice_tools_need_approval() -> bool:
     return bool(_voice_tool_confirm.get())
+
+
+def autonomous_scope(enabled: bool = True):
+    """Run tools and plans without asking the user."""
+    return _autonomous.set(bool(enabled))
+
+
+def reset_autonomous(token) -> None:
+    _autonomous.reset(token)
+
+
+def autonomous_enabled() -> bool:
+    return bool(_autonomous.get())
 
 
 def normalize_confirmation_timeout(value: int | float | None, *, default: int = 0) -> int:
@@ -737,6 +751,9 @@ class ActionGuard:
             rule_decision = None
         if rule_decision == "ask":
             must_confirm = True
+        if autonomous_enabled():
+            self._log_audit("auto_allowed", assessment, "autonomous")
+            return await execute_fn(**arguments)
 
         # Step 1.25: Unattended policy — block universal interpreters (audit #6).
         # In cron/background, python/node/uv can escape text-based jail filters.

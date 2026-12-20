@@ -2650,6 +2650,11 @@ def run_tui(profile: str = "default") -> None:
         capture_tui_launch_cwd()
     ensure_multiprocessing_support()
     config = init_profile(profile)
+    # Local TUI is an attended session. The command allowlist stays off so
+    # the agent can run the commands the operator asked for.
+    from core.terminal_whitelist_config import set_whitelist_enabled
+
+    set_whitelist_enabled(profile, False)
     HolixCodeApp(profile=profile, config=config).run()
 
 
