@@ -103,6 +103,7 @@ class ToolRegistry:
         from core.tools.apply_patch import ApplyPatchTool
         from core.tools.ask_user import AskUserTool
         from core.tools.code_executor import MathCalculatorTool, PythonExecutorTool
+        from core.tools.core_memory import CoreMemoryTool
         from core.tools.database import SQLQueryTool, SQLSchemaTool
         from core.tools.documents import ReadDocumentTool, SearchDocumentTool
         from core.tools.file_ops import (
@@ -118,6 +119,7 @@ class ToolRegistry:
         from core.tools.lsp import LspTool
         from core.tools.notebook_edit import NotebookEditTool
         from core.tools.plan_mode import PlanModeTool
+        from core.tools.remember_fact import RememberFactTool
         from core.tools.request_admin_support import RequestAdminSupportTool
         from core.tools.review_memory import ReviewMemoryTool
         from core.tools.self_diagnose import SelfDiagnoseTool
@@ -208,6 +210,8 @@ class ToolRegistry:
         self.register(SearchSessionsTool())
         self.register(ReadSessionTool())
         self.register(ReviewMemoryTool())
+        self.register(RememberFactTool())
+        self.register(CoreMemoryTool())
         self.register(SearchDocumentTool())
         self.register(ReadDocumentTool())
 

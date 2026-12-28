@@ -99,14 +99,19 @@ class ReviewMemoryTool(BaseTool):
         if stores is None:
             return tool_err("memory_disabled", "Long-term memory is disabled for this profile.")
         items = analyze_memory_items(await _load_items(stores))
+        draft = _nightly_draft()
+        items = _apply_nightly(items, draft)
         if action == "review":
             shown = _prioritize(items)[:_MAX_FACTS]
+            note = _review_note(len(items), len(shown))
+            if draft:
+                note += f" Nightly draft flagged {len(draft)} rows. Nothing was deleted."
             return tool_ok(
                 action="review",
                 count=len(items),
                 shown=len(shown),
                 facts=shown,
-                note=_review_note(len(items), len(shown)),
+                note=note,
             )
         if action == "apply":
             try:
@@ -191,7 +196,12 @@ class ReviewMemoryTool(BaseTool):
                         source="user_review",
                     )
                 else:
-                    await semantic.store_fact(row["key"], row["content"], source="user_review")
+                    await semantic.store_fact(
+                        row["key"],
+                        row["content"],
+                        source="user_review",
+                        conversation_id=_current_conversation_id(),
+                    )
                 revised.append(row["key"])
 
         kept = [item["key"] for item in offered if item["key"] not in forgotten]
@@ -399,7 +409,7 @@ def _catalog_block(index: int, item: dict[str, Any], *, ru: bool, current: str) 
     elif key:
         ident = f" {key}"
     date = f", {when}" if when else ""
-    return f"{index}. {title}{ident}{date}\n{content}\n{_effect(kind, ru=ru)}"
+    return f"{index}. {title}{ident}{date}\n{content}{_origin_line(item, ru=ru)}\n{_effect(kind, ru=ru)}"
 
 
 def _kind_title(kind: str, *, ru: bool) -> str:
@@ -411,6 +421,44 @@ def _kind_title(kind: str, *, ru: bool) -> str:
     }
     ru_title, en_title = titles.get(kind, ("Запись", "Row"))
     return ru_title if ru else en_title
+
+
+def _origin_line(item: dict[str, Any], *, ru: bool) -> str:
+    if str(item.get("kind") or "") in {"conversation", "episodic"}:
+        return ""
+    conversation_id = str(item.get("conversation_id") or "").strip()
+    message_ref = str(item.get("message_ref") or "").strip()
+    if not conversation_id and not message_ref:
+        return ""
+    bits: list[str] = []
+    if conversation_id:
+        bits.append(("сессия " if ru else "session ") + _clip(conversation_id, 40))
+    if message_ref:
+        bits.append(("реплика " if ru else "message ") + _clip(message_ref, 24))
+    label = "Источник: " if ru else "Source: "
+    return "\n" + label + ", ".join(bits)
+
+
+def _nightly_draft() -> list[dict[str, Any]]:
+    try:
+        from core.memory.consolidate import load_review_queue
+
+        profile = (get_profile_name() or "default").strip() or "default"
+        return load_review_queue(profile)
+    except Exception:
+        return []
+
+
+def _apply_nightly(
+    items: list[dict[str, Any]], draft: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    if not draft:
+        return items
+    try:
+        from core.memory.consolidate import apply_nightly_draft
+    except Exception:
+        return items
+    return apply_nightly_draft(items, draft)
 
 
 def _effect(kind: str, *, ru: bool) -> str:

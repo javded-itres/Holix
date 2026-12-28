@@ -70,6 +70,7 @@ class LongTermMemoryStore:
                 CREATE INDEX IF NOT EXISTS idx_ltm_category ON ltm_entries(category)
             """)
             await db.commit()
+        await self.semantic.ensure_schema()
 
     async def store_fact(
         self,
@@ -77,8 +78,17 @@ class LongTermMemoryStore:
         content: str,
         source: str = "",
         metadata: dict[str, Any] | None = None,
+        conversation_id: str = "",
+        message_ref: str = "",
     ) -> int:
-        return await self.semantic.store_fact(key, content, source, metadata)
+        return await self.semantic.store_fact(
+            key,
+            content,
+            source,
+            metadata,
+            conversation_id=conversation_id,
+            message_ref=message_ref,
+        )
 
     async def get_fact(self, key: str) -> dict[str, Any] | None:
         return await self.semantic.get_fact(key)

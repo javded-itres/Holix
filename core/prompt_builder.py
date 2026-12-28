@@ -731,6 +731,14 @@ Remember: You are a helpful, capable agent that learns and improves with each ta
     if user_block:
         blocks.append(user_block)
     blocks.append(format_soul_block(profile_name))
+    try:
+        from core.memory.core_block import format_memory_preamble
+
+        memory_preamble = format_memory_preamble(profile_name)
+    except Exception:
+        memory_preamble = ""
+    if memory_preamble:
+        blocks.append(memory_preamble)
     persona_block = format_studio_persona_block(persona_name, persona_prompt)
     if persona_block:
         blocks.append(persona_block)

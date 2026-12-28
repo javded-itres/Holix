@@ -27,6 +27,14 @@ def dialogue_system_prompt(agent: object) -> str:
     soul = format_soul_block(profile).strip()
     base = f"{soul}\n\n{_DIALOGUE}" if soul else _DIALOGUE
     try:
+        from core.memory.core_block import format_memory_preamble
+
+        preamble = format_memory_preamble(profile).strip()
+    except Exception:
+        preamble = ""
+    if preamble:
+        base = f"{base}\n\n{preamble}"
+    try:
         from core.tools.execution_context import get_agent_persona
 
         persona = get_agent_persona().strip()

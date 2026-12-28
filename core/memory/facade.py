@@ -123,8 +123,17 @@ class MemoryFacade:
         content: str,
         source: str = "",
         metadata: dict[str, Any] | None = None,
+        conversation_id: str = "",
+        message_ref: str = "",
     ) -> int:
-        return await self._require_ltm().store_fact(key, content, source, metadata)
+        return await self._require_ltm().store_fact(
+            key,
+            content,
+            source,
+            metadata,
+            conversation_id=conversation_id,
+            message_ref=message_ref,
+        )
 
     async def get_fact(self, key: str) -> dict[str, Any] | None:
         return await self._require_ltm().get_fact(key)
