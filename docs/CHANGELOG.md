@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **PTY shell** — `run_terminal_command` runs the body in a non-interactive bash. An unclosed quote or heredoc is a syntax error instead of a prompt that waits forever and leaves a background task running. If that shell is already stuck waiting for input, Holix resets it and runs the command once more.
+
 ## 1.1.25 — 2026-12-16
 
 ### Added
