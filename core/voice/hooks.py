@@ -23,6 +23,61 @@ from core.voice.pcm import pcm_to_wav, resample_pcm, wav_to_pcm
 
 logger = logging.getLogger(__name__)
 
+
+def _custom_agent(profile: str, name: str, agent: object | None = None) -> object | None:
+    """The agent chosen for this turn (Agents tab), or None for the main agent.
+
+    Custom types carry their own prompt/MCP/skills. A built-in type has no
+    custom prompt here, but its profile MCP/skill bindings still apply.
+    """
+    from types import SimpleNamespace
+
+    key = (name or "").strip().lower()
+    if not key:
+        return None
+    try:
+        from core.subagents.store import SubAgentTypeStore
+
+        custom = SubAgentTypeStore(profile).get(key)
+        if custom is not None:
+            return custom
+    except Exception:
+        logger.debug("custom agent lookup failed: %s", key, exc_info=True)
+    try:
+        from core.subagents.registry import is_builtin_subagent
+
+        if not is_builtin_subagent(key):
+            logger.warning(
+                "voice agent %r is not registered for profile %r; using the main agent",
+                key,
+                profile,
+            )
+            return None
+        cfg = getattr(agent, "config", None)
+        mcp = dict(getattr(cfg, "mcp_assignments", None) or {})
+        skills = dict(getattr(cfg, "skill_assignments", None) or {})
+        persona = ""
+        try:
+            from core.subagents.store import SubAgentOverlayStore
+
+            overlay = SubAgentOverlayStore(profile).get(key)
+            if overlay is not None and overlay.system_prompt:
+                persona = overlay.system_prompt
+        except Exception:
+            persona = ""
+        return SimpleNamespace(
+            name=key,
+            system_prompt=persona,
+            mcp_servers=list(mcp.get(key) or []),
+            mcp_inherit=key not in mcp,
+            skills=list(skills.get(key) or []),
+            skills_inherit=key not in skills,
+        )
+    except Exception:
+        logger.debug("built-in agent lookup failed: %s", key, exc_info=True)
+        return None
+
+
 _SPOKEN = (
     "Live spoken conversation. Reply in the caller's language. "
     "The chat renders markdown, so a short reply may use paragraphs, lists, "
@@ -50,11 +105,13 @@ class AgentVoiceHooks:
         profile: str,
         locks: object | None = None,
         confirm_tools: bool = False,
+        autonomous: bool = False,
     ) -> None:
         self._agent = agent
         self._profile = profile
         self._locks = locks
         self.confirm_tools = confirm_tools
+        self.autonomous = autonomous
         self.forced_mode = ""
 
     async def transcribe(self, pcm: bytes, sample_rate: int) -> str:
@@ -77,6 +134,8 @@ class AgentVoiceHooks:
         text: str,
         conversation_id: str,
         cancel: asyncio.Event,
+        *,
+        run_agent: str = "",
     ) -> AsyncIterator[str | VoiceNote | VoiceCue]:
         from core.runtime.executor import run_holix
 
@@ -87,34 +146,63 @@ class AgentVoiceHooks:
             # Auto is Telegram's default: the full tool loop, not a tool-less chat.
             mode = "react"
         spoken = (_SPOKEN if mode == "chat" else _SPOKEN_ACTION) + text
+        custom = _custom_agent(self._profile, run_agent, self._agent)
 
         async def stream() -> AsyncIterator[str | VoiceNote | VoiceCue]:
             from core.security.confirmation import (
+                autonomous_scope,
+                reset_autonomous,
                 reset_voice_tool_confirm,
                 voice_tool_confirm_scope,
             )
-            from core.tools.execution_context import cancel_scope, reset_cancel_scope
+            from core.tools import execution_context as ec
+            from core.tools.execution_context import (
+                _interaction_bridge,
+                cancel_scope,
+                reset_cancel_scope,
+            )
 
             token = voice_tool_confirm_scope(True) if self.confirm_tools else None
+            auto_token = autonomous_scope(True) if self.autonomous else None
             cancel_token = cancel_scope(cancel)
+            bridge = getattr(getattr(self._agent, "subagents", None), "interactions", None)
+            bridge_token = _interaction_bridge.set(bridge) if bridge is not None else None
+            persona_token = mcp_token = skill_token = None
+            if custom is not None:
+                # Same inherit rules as sync_custom_type_profile_bindings: an
+                # empty selection with *_inherit means "use the profile set".
+                persona = (custom.system_prompt or "").strip()
+                if persona:
+                    persona_token = ec.agent_persona_scope(persona)
+                if custom.mcp_servers or not custom.mcp_inherit:
+                    # The dialogue run uses the main slot; key the allowlist there.
+                    mcp_token = ec.mcp_assignments_scope({"main": list(custom.mcp_servers)})
+                if custom.skills or not custom.skills_inherit:
+                    skill_token = ec.skill_allowlist_scope(set(custom.skills))
             try:
                 async for piece in self._read_reply(
                     run_holix, spoken, conversation_id, mode, cancel
                 ):
                     yield piece
             finally:
+                if skill_token is not None:
+                    ec.reset_skill_allowlist_scope(skill_token)
+                if mcp_token is not None:
+                    ec.reset_mcp_assignments_scope(mcp_token)
+                if persona_token is not None:
+                    ec.reset_agent_persona_scope(persona_token)
+                if bridge_token is not None:
+                    _interaction_bridge.reset(bridge_token)
                 reset_cancel_scope(cancel_token)
+                if auto_token is not None:
+                    reset_autonomous(auto_token)
                 if token is not None:
                     reset_voice_tool_confirm(token)
 
-        lock = getattr(self._locks, "agent_request", None)
-        if lock is None:
-            async for piece in stream():
-                yield piece
-            return
-        async with lock:
-            async for piece in stream():
-                yield piece
+        # Each desktop chat has its own voice session. The process-wide request
+        # lock would make every other chat wait until this reply finished.
+        async for piece in stream():
+            yield piece
 
     async def _read_reply(
         self,
@@ -157,11 +245,15 @@ class AgentVoiceHooks:
         sample_rate: int,
         cancel: asyncio.Event,
     ) -> AsyncIterator[bytes]:
-        if cancel.is_set() or not text.strip():
+        from core.voice.speech import plain_speech
+
+        # Последний рубеж: эмодзи и «...» не должны дойти до TTS ни от кого.
+        spoken = plain_speech(text)
+        if cancel.is_set() or not spoken:
             return
         from core.voice.profile_settings import dialogue_settings
 
-        blob = await _fetch_tts(text, voice=str(dialogue_settings(self._profile)["voice"]))
+        blob = await _fetch_tts(spoken, voice=str(dialogue_settings(self._profile)["voice"]))
         if cancel.is_set() or not blob:
             return
         from config import settings
@@ -172,14 +264,45 @@ class AgentVoiceHooks:
         yield resample_pcm(pcm, rate, sample_rate)
 
 
+def _tool_text(value: object, limit: int = 8000) -> str:
+    """Keep newlines so a diff or a file body can be opened in the chat."""
+    if isinstance(value, str):
+        text = value
+    else:
+        import json
+
+        text = json.dumps(value, ensure_ascii=False, indent=2)
+    text = text.replace("\r\n", "\n").strip()
+    if len(text) > limit:
+        text = text[:limit] + "\n…"
+    return text
+
+
+def _tool_arguments(arguments: object) -> str:
+    if not isinstance(arguments, dict):
+        return ""
+    parts: list[str] = []
+    for key, value in list(arguments.items())[:12]:
+        text = _tool_text(value, 6000)
+        if not text:
+            continue
+        parts.append(f"{key}:\n{text}" if "\n" in text else f"{key}: {text}")
+    return "\n".join(parts)
+
+
 def _tool_cue(event: object) -> VoiceCue | None:
-    """Tell the page when a tool is actually running."""
+    """Tell the page when a tool is actually running, with the body to expand."""
     if isinstance(event, ToolCallStartEvent):
         name = (event.tool_name or "tool").strip() or "tool"
-        return VoiceCue(kind="tool", value="run", name=name)
-    if isinstance(event, (ToolCallResultEvent, ToolCallErrorEvent)):
-        name = (event.tool_name or "").strip()
-        return VoiceCue(kind="tool", value="done", name=name)
+        return VoiceCue(
+            kind="tool", value="run", name=name, detail=_tool_arguments(event.arguments)
+        )
+    if isinstance(event, ToolCallResultEvent):
+        name = (event.tool_name or "").strip() or "tool"
+        return VoiceCue(kind="tool", value="done", name=name, detail=_tool_text(event.result))
+    if isinstance(event, ToolCallErrorEvent):
+        name = (event.tool_name or "tool").strip() or "tool"
+        return VoiceCue(kind="tool", value="error", name=name, detail=_tool_text(event.error, 2000))
     return None
 
 
@@ -298,10 +421,14 @@ async def _fetch_tts(text: str, *, voice: str = "") -> bytes:
         "response_format": "pcm",
     }
     timeout = aiohttp.ClientTimeout(total=30)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(_tts_url(base), json=payload, headers=headers) as resp:
-            body = await resp.read()
-            if resp.status != 200:
-                logger.warning("TTS HTTP %s: %s", resp.status, body[:200])
-                return b""
-            return body
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(_tts_url(base), json=payload, headers=headers) as resp:
+                body = await resp.read()
+                if resp.status != 200 or not body:
+                    logger.warning("TTS HTTP %s: %s", resp.status, body[:200])
+                    return await _say_wav(text)
+                return body
+    except Exception:
+        logger.warning("TTS request failed", exc_info=True)
+        return await _say_wav(text)

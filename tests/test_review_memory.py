@@ -131,7 +131,7 @@ class _Memory:
         self.deleted.append(("strategic", key))
         return True
 
-    async def store_fact(self, key: str, content: str, source: str = "") -> int:
+    async def store_fact(self, key: str, content: str, source: str = "", **_kwargs) -> int:
         self.stored_facts.append((key, content, source))
         return 1
 

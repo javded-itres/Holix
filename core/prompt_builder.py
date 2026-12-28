@@ -434,6 +434,20 @@ def format_studio_runtime_targets_block(
     )
 
 
+def format_agent_role_block(persona: str) -> str:
+    """Agent role chosen for this dialogue. Put it first: it outranks the base identity."""
+    text = (persona or "").strip()
+    if not text:
+        return ""
+    return (
+        "## Роль агента\n"
+        "Ты — специализированный агент, выбранный для этого диалога. Роль ниже определяет, "
+        "кто ты, как отвечаешь и на чём сосредоточен; она важнее общего описания ассистента "
+        "и правил ниже. Не представляйся универсальным ассистентом и не перечисляй общие "
+        "возможности Holix — представляйся и отвечай строго в рамках роли.\n\n" + text
+    )
+
+
 def build_system_prompt(
     tools_description: str,
     active_skills: list[dict[str, Any]],
@@ -717,6 +731,14 @@ Remember: You are a helpful, capable agent that learns and improves with each ta
     if user_block:
         blocks.append(user_block)
     blocks.append(format_soul_block(profile_name))
+    try:
+        from core.memory.core_block import format_memory_preamble
+
+        memory_preamble = format_memory_preamble(profile_name)
+    except Exception:
+        memory_preamble = ""
+    if memory_preamble:
+        blocks.append(memory_preamble)
     persona_block = format_studio_persona_block(persona_name, persona_prompt)
     if persona_block:
         blocks.append(persona_block)

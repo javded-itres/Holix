@@ -28,6 +28,15 @@ _from_code_mode: ContextVar[bool] = ContextVar("holix_from_code_mode", default=F
 _agent_slot: ContextVar[str] = ContextVar("holix_agent_slot", default="main")
 # Messenger operator: True = bot admin, False = end-user, None = not a messenger run.
 _operator_actor: ContextVar[bool | None] = ContextVar("holix_operator_actor", default=None)
+# Custom agent chosen for one dialogue turn (Agents tab). Scoped per task so two
+# parallel dialogues never overwrite each other's role, MCP servers, or skills.
+_agent_persona: ContextVar[str | None] = ContextVar("holix_agent_persona", default=None)
+_mcp_assignments_override: ContextVar[Any] = ContextVar(
+    "holix_mcp_assignments_override", default=None
+)
+_skill_allowlist_override: ContextVar[Any] = ContextVar(
+    "holix_skill_allowlist_override", default=None
+)
 
 
 def get_tools_registry() -> Any | None:
@@ -50,6 +59,45 @@ def agent_slot_scope(slot: str):
 
 def reset_agent_slot_scope(token) -> None:
     _agent_slot.reset(token)
+
+
+def get_agent_persona() -> str:
+    """System-prompt section of the custom agent bound to this run ("" = none)."""
+    return str(_agent_persona.get() or "")
+
+
+def agent_persona_scope(persona: str):
+    return _agent_persona.set(persona or "")
+
+
+def reset_agent_persona_scope(token) -> None:
+    _agent_persona.reset(token)
+
+
+def get_mcp_assignments_override() -> dict[str, list[str]] | None:
+    """Per-run MCP allowlist, or None to use the profile-wide assignments."""
+    return _mcp_assignments_override.get()
+
+
+def mcp_assignments_scope(assignments: dict[str, list[str]] | None):
+    return _mcp_assignments_override.set(assignments)
+
+
+def reset_mcp_assignments_scope(token) -> None:
+    _mcp_assignments_override.reset(token)
+
+
+def get_skill_allowlist_override() -> set[str] | None:
+    """Per-run skill allowlist, or None to use the profile-wide assignments."""
+    return _skill_allowlist_override.get()
+
+
+def skill_allowlist_scope(names: set[str] | None):
+    return _skill_allowlist_override.set(names)
+
+
+def reset_skill_allowlist_scope(token) -> None:
+    _skill_allowlist_override.reset(token)
 
 
 def from_code_mode_scope(*, from_code_mode: bool = True):

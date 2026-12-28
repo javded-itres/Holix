@@ -25,6 +25,9 @@ _DONE = "__HOLIX_DONE__"
 _READY = "__HOLIX_READY__"
 _MAX_SESSIONS = 8
 _DRAIN_CAP = 2_000_000
+# A shell blocked in read() with no children is waiting for more source
+# (an unclosed quote from an older session), not running the command.
+_STALL_AFTER = 2.0
 
 
 class PtyUnavailable(RuntimeError):
@@ -45,6 +48,14 @@ class PtyBusy(RuntimeError):
     def __init__(self, task_id: str) -> None:
         self.task_id = task_id
         super().__init__(task_id)
+
+
+class PtyStalled(RuntimeError):
+    """The shell is blocked reading more source and has no child processes."""
+
+    def __init__(self, buf: bytes) -> None:
+        self.buf = buf
+        super().__init__("pty shell is waiting for input")
 
 
 @dataclass
@@ -252,6 +263,8 @@ class PtyShell:
         pattern: re.Pattern[bytes],
         timeout: float | None,
         initial: bytes | bytearray = b"",
+        *,
+        stall_after: float | None = None,
     ) -> str:
         loop = asyncio.get_running_loop()
         buf = bytearray(initial)
@@ -259,6 +272,8 @@ class PtyShell:
             self._drain(buf)
             return buf.decode("utf-8", errors="replace")
         deadline = None if timeout is None else loop.time() + timeout
+        idle_since = loop.time()
+        last_probe = 0.0
         while True:
             if self.proc.poll() is not None:
                 extra = self._read_chunk()
@@ -268,12 +283,23 @@ class PtyShell:
             if deadline is not None and loop.time() >= deadline:
                 raise PtyReadTimeout(bytes(buf))
             chunk = await asyncio.to_thread(self._read_chunk)
+            now = loop.time()
             if chunk:
                 buf.extend(chunk)
+                idle_since = now
                 if pattern.search(buf):
                     self._drain(buf)
                     return buf.decode("utf-8", errors="replace")
             else:
+                if (
+                    stall_after is not None
+                    and now - idle_since >= stall_after
+                    and now - last_probe >= 0.4
+                ):
+                    last_probe = now
+                    waiting = await asyncio.to_thread(_shell_waiting_for_input, self.pid)
+                    if waiting:
+                        raise PtyStalled(bytes(buf))
                 await asyncio.sleep(0.02)
         if pattern.search(buf):
             self._drain(buf)
@@ -291,7 +317,12 @@ class PtyShell:
             done_re = re.compile(rf"{re.escape(_DONE)} {re.escape(token)} (\d+)\|".encode())
             drained = await self._write(wrapped, timeout=timeout)
             try:
-                raw = await self._read_until(done_re, timeout, initial=drained)
+                raw = await self._read_until(
+                    done_re,
+                    timeout,
+                    initial=drained,
+                    stall_after=_STALL_AFTER,
+                )
             except PtyReadTimeout as exc:
                 self._handoff_token = token
                 self._handoff_buf = bytes(exc.buf)
@@ -303,16 +334,67 @@ class PtyShell:
             return parsed
 
 
+def _shell_waiting_for_input(pid: int) -> bool:
+    """True when bash is asleep in read() and has no child processes.
+
+    A running pipeline, ``sleep``, or compiler is a child. An unclosed quote
+    leaves this shell alone, blocked in ``read``.
+    """
+    if pid <= 0:
+        return False
+    try:
+        state = subprocess.run(
+            ["ps", "-o", "state=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        kids = subprocess.run(
+            ["pgrep", "-P", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    flag = (state.stdout or "").strip()
+    if not flag.startswith("S"):
+        return False
+    # 0 = has children, 1 = none, anything else = pgrep failed.
+    return kids.returncode == 1
+
+
 def _wrap_command(command: str, token: str) -> str:
-    delim = f"HOLIXEOF{token[:16]}"
+    """Run the body in a non-interactive bash so a broken quote cannot wait.
+
+    The outer PTY shell is interactive: ``eval`` of an unclosed quote reads
+    the terminal forever and the done marker never prints. A quoted heredoc
+    feeds a child ``bash`` that is not a terminal, so EOF is a syntax error.
+    ``cd`` and exported variables are copied back; ``exit`` inside the body
+    leaves the outer shell alive.
+    """
     body = command.replace("\r\n", "\n").rstrip("\n")
+    # A trailing backslash would escape the heredoc delimiter when this
+    # interactive shell reads the script. The pad line is the one that gets joined.
+    if body.endswith("\\"):
+        body += "\n:"
+    script = f'trap \'rc=$?; pwd > "$1"; export -p > "$2"; exit $rc\' EXIT\nset +e\n{body}\n'
+    delim = f"HOLIXEOF{token[:16]}"
     return (
-        f"set +e\n"
-        f"eval \"$(cat <<'{delim}'\n"
-        f"{body}\n"
+        "set +e\n"
+        "set +o pipefail 2>/dev/null || true\n"
+        "_holix_pwd=$(mktemp 2>/dev/null || printf '%s' \"$PWD/.holix-pty-pwd-$$\")\n"
+        "_holix_env=$(mktemp 2>/dev/null || printf '%s' \"$PWD/.holix-pty-env-$$\")\n"
+        'bash --noprofile --norc -s "$_holix_pwd" "$_holix_env" '
+        f"<<'{delim}'\n"
+        f"{script}"
         f"{delim}\n"
-        f')"\n'
-        f"_holix_st=$?\n"
+        "_holix_st=$?\n"
+        'if [ -s "$_holix_env" ]; then eval "$(cat "$_holix_env")"; fi\n'
+        'if [ -s "$_holix_pwd" ]; then cd "$(cat "$_holix_pwd")" 2>/dev/null || true; fi\n'
+        'rm -f "$_holix_pwd" "$_holix_env"\n'
         f'printf \'\\n{_DONE} {token} %s|%s\\n\' "$_holix_st" "$(pwd)"\n'
     )
 
@@ -334,7 +416,21 @@ def _parse_done(raw: str, token: str, *, fallback_cwd: str) -> PtyResult:
     cleaned = re.sub(rf"(?m)^.*{_READY}.*\n?", "", cleaned)
     kept: list[str] = []
     for line in cleaned.splitlines():
-        if line.startswith(("set +e", 'eval "$(cat', "stty -echo", "_holix_st=", "printf ")):
+        if line.startswith(
+            (
+                "set +e",
+                "set +o pipefail",
+                'eval "$(cat',
+                "stty -echo",
+                "_holix_st=",
+                "_holix_pwd=",
+                "_holix_env=",
+                "bash --noprofile",
+                "if [ -s",
+                "rm -f",
+                "printf ",
+            )
+        ):
             continue
         if line.startswith("HOLIXEOF"):
             continue
@@ -424,7 +520,12 @@ async def _continue_pty_in_background(
     async def finish() -> str:
         try:
             async with shell._io:
-                raw = await shell._read_until(done_re, None, initial=initial)
+                raw = await shell._read_until(
+                    done_re,
+                    None,
+                    initial=initial,
+                    stall_after=_STALL_AFTER,
+                )
             parsed = _parse_done(raw, token, fallback_cwd=shell.cwd)
             shell.cwd = parsed.cwd
             output = truncate_terminal_output(sanitize_paths_in_text(parsed.output))
@@ -437,6 +538,11 @@ async def _continue_pty_in_background(
         except asyncio.CancelledError:
             close_pty(profile, conversation_id)
             raise
+        except PtyStalled:
+            close_pty(profile, conversation_id)
+            raise RuntimeError(
+                "PTY shell waited for more input after the command. The shell was reset."
+            )
         except EOFError:
             close_pty(profile, conversation_id)
             return "Error: PTY shell exited unexpectedly"
@@ -480,6 +586,7 @@ async def run_in_pty(
     jail_enabled: bool,
     profile: str,
     conversation_id: str,
+    _recover: bool = True,
 ) -> str:
     from core.memory.tool_content import truncate_terminal_output
     from core.security.permission_preset import sandbox_mode_for_session
@@ -520,6 +627,20 @@ async def run_in_pty(
             profile=profile,
             conversation_id=conversation_id,
         )
+    except PtyStalled:
+        close_pty(profile, conversation_id)
+        if _recover:
+            return await run_in_pty(
+                command,
+                timeout=timeout,
+                cwd=cwd,
+                workspace_root=workspace_root,
+                jail_enabled=jail_enabled,
+                profile=profile,
+                conversation_id=conversation_id,
+                _recover=False,
+            )
+        return "Error: the shell was waiting for more input and was reset. Run the command again."
     except TimeoutError:
         close_pty(profile, conversation_id)
         return f"Error: Command timed out after {int(timeout)} seconds (PTY reset)"

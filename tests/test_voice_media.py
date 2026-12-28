@@ -19,7 +19,8 @@ def test_markdown_is_shown_and_spoken_without_markup() -> None:
 
 
 def test_generated_file_is_shown_only_inside_the_workspace(tmp_path) -> None:
-    picture = tmp_path / "cat.png"
+    picture = tmp_path / "Holix Dialogue" / "cat.png"
+    picture.parent.mkdir()
     picture.write_bytes(b"\x89PNG\r\n\x1a\n")
     clip = tmp_path / "clip.mp4"
     clip.write_bytes(b"\x00\x00\x00\x18ftyp")

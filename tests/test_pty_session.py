@@ -61,6 +61,36 @@ async def test_pty_disable_raises(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_pty_unclosed_quote_finishes_and_shell_survives(tmp_path) -> None:
+    out = await _run('echo "hello', tmp_path)
+    assert "still running" not in out
+    assert "exit code" in out.lower()
+    again = await _run("printf after-quote", tmp_path)
+    assert "after-quote" in again
+
+
+@pytest.mark.asyncio
+async def test_pty_unclosed_heredoc_finishes(tmp_path) -> None:
+    out = await _run("python3 - <<'PY'\nprint(1)\n", tmp_path)
+    assert "still running" not in out
+    assert "exit code" in out.lower()
+
+
+@pytest.mark.asyncio
+async def test_pty_closed_heredoc_runs(tmp_path) -> None:
+    out = await _run("python3 - <<'PY'\nprint(1)\nPY", tmp_path)
+    assert "still running" not in out
+    assert "1" in out
+
+
+@pytest.mark.asyncio
+async def test_pty_trailing_backslash_finishes(tmp_path) -> None:
+    out = await _run("echo hi\\", tmp_path)
+    assert "still running" not in out
+    assert "hi" in out
+
+
+@pytest.mark.asyncio
 async def test_pty_nonzero_exit(tmp_path) -> None:
     out = await _run("false", tmp_path)
     assert "exit code" in out.lower()

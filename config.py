@@ -356,7 +356,10 @@ class Settings(BaseSettings):
         default=8080,
         validation_alias=AliasChoices("HOLIX_DOCS_PORT", "HELIX_DOCS_PORT"),
     )
-    require_auth: bool = True
+    require_auth: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("HOLIX_REQUIRE_AUTH", "REQUIRE_AUTH"),
+    )
     cors_origins: str = "http://127.0.0.1:8000,http://localhost:8000"
     api_keys_db_path: str = Field(
         default="security/api_keys.db",

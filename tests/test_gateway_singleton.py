@@ -46,6 +46,22 @@ def test_assert_can_start_blocks_other(holix_home: Path, monkeypatch: pytest.Mon
         gs.assert_can_start_gateway("default")
 
 
+def test_parallel_gateway_env_allows_another(
+    holix_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli.services import gateway_singleton as gs
+
+    monkeypatch.setenv("HOLIX_ALLOW_PARALLEL_GATEWAY", "1")
+    monkeypatch.setattr(
+        gs,
+        "list_running_states",
+        lambda: [SimpleNamespace(profile="default", pid=7, host="127.0.0.1", port=8001)],
+    )
+    monkeypatch.setattr(gs, "is_process_alive", lambda pid: True)
+    monkeypatch.setattr(gs, "find_all_gateway_worker_entries", lambda: [(7, "default")])
+    gs.assert_can_start_gateway("dialogue")
+
+
 def test_assert_excludes_self_pid(holix_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from cli.services import gateway_singleton as gs
 

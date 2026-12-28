@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import socket
 from unittest.mock import patch
 
@@ -11,6 +12,7 @@ from core.runtime.port_utils import (
     format_port_conflict_message,
     kill_listeners_on_ports,
     parse_listen_ports,
+    protected_pids,
 )
 
 
@@ -49,6 +51,28 @@ def test_kill_listeners_on_ports_invokes_terminate(monkeypatch) -> None:
     result = kill_listeners_on_ports([8000])
     assert result == [9999]
     assert killed == [9999]
+
+
+def test_protected_pids_include_the_current_process() -> None:
+    assert os.getpid() in protected_pids()
+
+
+def test_kill_listeners_never_kills_the_gateway_itself(monkeypatch) -> None:
+    """The agent runs inside the gateway: freeing its port must not kill it."""
+    killed: list[int] = []
+
+    monkeypatch.setattr(
+        "core.runtime.port_utils.pids_listening_on_port",
+        lambda port: [os.getpid()] if port == 8765 else [],
+    )
+
+    def fake_terminate(pid: int, *, grace: float = 10.0) -> None:
+        killed.append(pid)
+
+    monkeypatch.setattr("core.runtime.port_utils.terminate_process", fake_terminate)
+    result = kill_listeners_on_ports([8765])
+    assert result == []
+    assert killed == []
 
 
 def test_extract_listen_ports_from_log_nextjs_local_line() -> None:

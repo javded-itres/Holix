@@ -79,9 +79,13 @@ def faster_whisper_available() -> bool:
 
 
 def _http_transcription_unsupported(exc: BaseException) -> bool:
-    """Hub MikroLLM has no ``/v1/audio/transcriptions`` route and answers 405."""
+    """Hub has no speech route, or it refuses to relay speech to a peer node."""
     text = str(exc)
-    return any(f"Whisper API error {code}" in text for code in (404, 405, 501))
+    if any(f"Whisper API error {code}" in text for code in (404, 405, 501)):
+        return True
+    return "Whisper API error 400" in text and (
+        "не проксируется" in text or "локальный бэкенд" in text
+    )
 
 
 def _local_whisper_config(language: str | None, model: str) -> WhisperConfig:
@@ -395,6 +399,10 @@ class VoiceTranscriber:
 
             local_model = (settings.whisper_local_model or "base").strip()
             local = _local_whisper_config(self._config.language, local_model)
+            print(
+                f"Whisper: hub refused speech ({self._config.model}); using local {local_model}",
+                flush=True,
+            )
             return await asyncio.to_thread(_transcribe_local_sync, audio_path, local)
 
     async def _transcribe_http(self, audio_path: str, *, suffix: str) -> str:

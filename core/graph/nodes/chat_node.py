@@ -25,9 +25,26 @@ def dialogue_system_prompt(agent: object) -> str:
     """Soul plus a short dialogue rule. The tool catalog stays out of this turn."""
     profile = profile_name_from_agent(agent)
     soul = format_soul_block(profile).strip()
-    if not soul:
-        return _DIALOGUE
-    return f"{soul}\n\n{_DIALOGUE}"
+    base = f"{soul}\n\n{_DIALOGUE}" if soul else _DIALOGUE
+    try:
+        from core.memory.core_block import format_memory_preamble
+
+        preamble = format_memory_preamble(profile).strip()
+    except Exception:
+        preamble = ""
+    if preamble:
+        base = f"{base}\n\n{preamble}"
+    try:
+        from core.tools.execution_context import get_agent_persona
+
+        persona = get_agent_persona().strip()
+    except Exception:
+        persona = ""
+    if persona:
+        from core.prompt_builder import format_agent_role_block
+
+        base = f"{format_agent_role_block(persona)}\n\n{base}"
+    return base
 
 
 async def chat_node(state: HolixGraphState, config: RunnableConfig) -> dict:

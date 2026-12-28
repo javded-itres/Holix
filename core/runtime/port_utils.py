@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import socket
 import subprocess
@@ -247,6 +248,43 @@ def extract_listen_ports_from_log(log_text: str) -> list[int]:
     return found
 
 
+def protected_pids() -> set[int]:
+    """This process and its ancestors — never killed to free a port.
+
+    The agent runs inside the gateway. A dev-server command that happens to
+    mention the gateway's own port (8765) would otherwise make "free the port"
+    kill the gateway and take every open dialogue down with it.
+    """
+    protected = {os.getpid()}
+    if IS_WINDOWS:
+        try:
+            protected.add(os.getppid())
+        except OSError:
+            pass
+        return protected
+    pid = os.getpid()
+    for _ in range(32):
+        try:
+            result = subprocess.run(
+                ["ps", "-o", "ppid=", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            break
+        parent = (result.stdout or "").strip()
+        if not parent.isdigit():
+            break
+        ppid = int(parent)
+        if ppid <= 1 or ppid in protected:
+            break
+        protected.add(ppid)
+        pid = ppid
+    return protected
+
+
 def kill_listeners_on_ports(ports: list[int], *, retries: int = 2) -> list[int]:
     """Terminate processes listening on the given ports. Returns killed PIDs."""
     if not ports:
@@ -254,11 +292,12 @@ def kill_listeners_on_ports(ports: list[int], *, retries: int = 2) -> list[int]:
 
     killed: list[int] = []
     seen: set[int] = set()
+    protected = protected_pids()
     for _ in range(max(1, retries)):
         round_killed: list[int] = []
         for port in ports:
             for pid in pids_listening_on_port(port):
-                if pid in seen:
+                if pid in seen or pid in protected:
                     continue
                 seen.add(pid)
                 try:

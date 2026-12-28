@@ -56,6 +56,15 @@ async def plan_clarify_node(state: HolixGraphState, config: RunnableConfig) -> d
         return {"plan_status": "pending_review"}
 
     try:
+        from core.security.confirmation import autonomous_enabled
+
+        if autonomous_enabled():
+            logger.info("Plan clarification: autonomous mode, skipping questions")
+            return {"plan_status": "pending_review"}
+    except Exception:
+        pass
+
+    try:
         cfg = getattr(agent, "config", None)
         if cfg and (not cfg.plan_review_enabled or cfg.non_interactive):
             logger.info("Plan clarification: non-interactive, skipping questions")

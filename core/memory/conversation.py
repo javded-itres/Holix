@@ -143,6 +143,20 @@ class ConversationStore:
 
         return message_id
 
+    async def latest_user_message_id(self, conversation_id: str) -> int | None:
+        """Newest stored user row in this conversation, if one exists."""
+        async with connect_aiosqlite(self.db_path) as db:
+            cursor = await db.execute(
+                """SELECT id FROM conversations
+                   WHERE conversation_id = ? AND role = 'user'
+                   ORDER BY id DESC LIMIT 1""",
+                (conversation_id,),
+            )
+            row = await cursor.fetchone()
+        if not row or row[0] is None:
+            return None
+        return int(row[0])
+
     async def get_conversation(
         self,
         conversation_id: str,

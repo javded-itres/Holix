@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 1.1.26 — 2026-12-29
+
+### Added
+
+- **Fact history** — replacing a semantic fact closes the old value with `valid_from` / `valid_until`. `remember_fact` can read that history or the value at a time. The forget question names the source conversation and message.
+- **Current facts** — `core_memory` keeps a profile block under 2048 characters. It is loaded on every turn after the user accepts a replacement.
+- **Nightly memory draft** — while cron is running, Holix flags duplicate and contradictory facts once a day and leaves them for `review_memory`. The pass does not delete rows.
+- **Voice agent binding** — a live dialogue uses that agent's prompt, MCP servers, and skills for the run. A voice event keeps the conversation id of the run that emitted it. The voice socket can list, save, and delete agents.
+- **Plain speech** — spoken replies spell temperatures, currencies, and percents, and drop symbols the voice should not read. The role block stays at the start of the chat and tool prompts.
+
+### Fixed
+
+- **PTY shell** — `run_terminal_command` runs the body in a non-interactive bash. An unclosed quote or heredoc is a syntax error instead of a prompt that waits forever and leaves a background task running. If that shell is already stuck waiting for input, Holix resets it and runs the command once more.
+- **Calculator** — `calculate` and `math_calculator` walk an arithmetic tree. Attribute access, indexing, comprehensions, and other Python syntax are rejected. A huge factorial or exponent is rejected before it runs.
+- **Gateway ports** — freeing a listen port does not kill the Holix gateway process.
+
+### Tests
+
+- The calculator rejects attribute access, comprehensions, and an oversized factorial or exponent.
+
 ## 1.1.25 — 2026-12-16
 
 ### Added

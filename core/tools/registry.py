@@ -103,6 +103,7 @@ class ToolRegistry:
         from core.tools.apply_patch import ApplyPatchTool
         from core.tools.ask_user import AskUserTool
         from core.tools.code_executor import MathCalculatorTool, PythonExecutorTool
+        from core.tools.core_memory import CoreMemoryTool
         from core.tools.database import SQLQueryTool, SQLSchemaTool
         from core.tools.documents import ReadDocumentTool, SearchDocumentTool
         from core.tools.file_ops import (
@@ -118,6 +119,7 @@ class ToolRegistry:
         from core.tools.lsp import LspTool
         from core.tools.notebook_edit import NotebookEditTool
         from core.tools.plan_mode import PlanModeTool
+        from core.tools.remember_fact import RememberFactTool
         from core.tools.request_admin_support import RequestAdminSupportTool
         from core.tools.review_memory import ReviewMemoryTool
         from core.tools.self_diagnose import SelfDiagnoseTool
@@ -208,6 +210,8 @@ class ToolRegistry:
         self.register(SearchSessionsTool())
         self.register(ReadSessionTool())
         self.register(ReviewMemoryTool())
+        self.register(RememberFactTool())
+        self.register(CoreMemoryTool())
         self.register(SearchDocumentTool())
         self.register(ReadDocumentTool())
 
@@ -401,6 +405,7 @@ class ToolRegistry:
         """
         from core.mcp.assign import mcp_tool_allowed
         from core.tools.code_mode.policy import RUN_CODE_NAME
+        from core.tools.execution_context import get_mcp_assignments_override
         from core.tools.lazy_schema import schema_tool_offered
         from core.tools.plan_mode_state import is_plan_mode
         from core.tools.slot_policy import (
@@ -409,7 +414,10 @@ class ToolRegistry:
         )
 
         slot = (for_agent_slot or "main").strip().lower() or "main"
-        assigns = getattr(self, "_mcp_assignments", None)
+        # A custom agent bound to this dialogue turn may narrow the MCP set.
+        assigns = get_mcp_assignments_override()
+        if assigns is None:
+            assigns = getattr(self, "_mcp_assignments", None)
         session_extra = getattr(self, "_session_enabled_tools", None) or set()
         hidden_for_main = frozenset({"external_cli"})
 

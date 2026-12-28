@@ -79,12 +79,18 @@ def _runtime_whitelist_profile() -> str:
     execution-context name so Settings toggles match ``run_terminal_command``.
     """
     try:
-        from core.tools.execution_context import get_conversation_id, get_profile_name
+        from core.tools.execution_context import (
+            get_conversation_id,
+            get_profile_name,
+            profile_scope_depth,
+        )
 
         scoped = (get_profile_name() or "").strip()
         conv = (get_conversation_id() or "").strip()
         in_run = bool(conv and conv != "default")
-        if scoped and (in_run or scoped != "default"):
+        # The context default is the name "default" even when nobody selected
+        # that profile. A live chat must follow HOLIX_PROFILE, not that sentinel.
+        if profile_scope_depth() > 0 and scoped and (in_run or scoped != "default"):
             return scoped
     except Exception:
         pass

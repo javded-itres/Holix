@@ -6,15 +6,18 @@ In-process restricted builtins are defense-in-depth only — not a security sand
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import builtins as _builtins
 import json
+import math
 import os
 import sys
 import textwrap
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from typing import Any
 
 from config import settings
 from core.tools.base import BaseTool
@@ -463,15 +466,170 @@ class PythonExecutorTool(BaseTool):
             return _format_worker_result(data)
 
 
+_MAX_CALC_CHARS = 400
+_MAX_CALC_NODES = 80
+_MAX_CALC_DEPTH = 32
+_MAX_FACTORIAL = 1000
+_MAX_POW_EXPONENT = 4096
+_MAX_INT_BITS = 20000
+
+_CALC_BINOPS = {
+    ast.Add: lambda left, right: left + right,
+    ast.Sub: lambda left, right: left - right,
+    ast.Mult: lambda left, right: left * right,
+    ast.Div: lambda left, right: left / right,
+    ast.FloorDiv: lambda left, right: left // right,
+    ast.Mod: lambda left, right: left % right,
+}
+
+
+def _calc_factorial(value: object) -> int:
+    number = _calc_int(value)
+    if number < 0 or number > _MAX_FACTORIAL:
+        raise ValueError("factorial out of range")
+    return math.factorial(number)
+
+
+def _calc_pow(base: object, exponent: object) -> int | float:
+    base_number = _calc_number(base)
+    exponent_number = _calc_number(exponent)
+    if isinstance(exponent_number, float):
+        if not exponent_number.is_integer():
+            if abs(exponent_number) > _MAX_POW_EXPONENT:
+                raise ValueError("exponent too large")
+            return _calc_number(pow(base_number, exponent_number))
+        exponent_number = int(exponent_number)
+    if abs(exponent_number) > _MAX_POW_EXPONENT:
+        raise ValueError("exponent too large")
+    return _calc_number(pow(base_number, exponent_number))
+
+
+def _calc_number(value: object) -> int | float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("only numbers are allowed")
+    if isinstance(value, int) and value.bit_length() > _MAX_INT_BITS:
+        raise ValueError("integer too large")
+    if isinstance(value, float) and not math.isfinite(value):
+        return value
+    return value
+
+
+def _calc_int(value: object) -> int:
+    number = _calc_number(value)
+    if isinstance(number, float):
+        if not number.is_integer():
+            raise ValueError("expected an integer")
+        number = int(number)
+    return number
+
+
+def _calc_functions() -> dict[str, Any]:
+    return {
+        "abs": lambda value: _calc_number(abs(_calc_number(value))),
+        "round": lambda value, digits=None: _calc_round(value, digits),
+        "min": lambda *args: _calc_number(min(_calc_number(arg) for arg in args)),
+        "max": lambda *args: _calc_number(max(_calc_number(arg) for arg in args)),
+        "pow": _calc_pow,
+        "sqrt": lambda value: _calc_number(math.sqrt(_calc_number(value))),
+        "sin": lambda value: _calc_number(math.sin(_calc_number(value))),
+        "cos": lambda value: _calc_number(math.cos(_calc_number(value))),
+        "tan": lambda value: _calc_number(math.tan(_calc_number(value))),
+        "asin": lambda value: _calc_number(math.asin(_calc_number(value))),
+        "acos": lambda value: _calc_number(math.acos(_calc_number(value))),
+        "atan": lambda value: _calc_number(math.atan(_calc_number(value))),
+        "log": lambda value, base=None: _calc_log(value, base),
+        "log10": lambda value: _calc_number(math.log10(_calc_number(value))),
+        "exp": lambda value: _calc_number(math.exp(_calc_number(value))),
+        "ceil": lambda value: _calc_number(math.ceil(_calc_number(value))),
+        "floor": lambda value: _calc_number(math.floor(_calc_number(value))),
+        "factorial": _calc_factorial,
+    }
+
+
+def _calc_round(value: object, digits: object | None) -> int | float:
+    number = _calc_number(value)
+    if digits is None:
+        return _calc_number(round(number))
+    places = _calc_int(digits)
+    if abs(places) > 12:
+        raise ValueError("too many digits")
+    return _calc_number(round(number, places))
+
+
+def _calc_log(value: object, base: object | None) -> float:
+    number = _calc_number(value)
+    if base is None:
+        return _calc_number(math.log(number))
+    return _calc_number(math.log(number, _calc_number(base)))
+
+
+def _eval_math(expression: str) -> int | float:
+    """Evaluate arithmetic and math calls. Attributes and other Python are rejected."""
+    text = expression if isinstance(expression, str) else ""
+    if not text.strip():
+        raise ValueError("empty expression")
+    if len(text) > _MAX_CALC_CHARS:
+        raise ValueError("expression too long")
+    tree = ast.parse(text, mode="eval")
+    if sum(1 for _ in ast.walk(tree)) > _MAX_CALC_NODES:
+        raise ValueError("expression too complex")
+    return _eval_math_node(tree.body, _calc_functions(), 0)
+
+
+def _eval_math_node(node: ast.AST, functions: dict[str, Any], depth: int) -> int | float:
+    if depth > _MAX_CALC_DEPTH:
+        raise ValueError("expression too deep")
+    if isinstance(node, ast.Constant):
+        return _calc_number(node.value)
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+        if node.id == "pi":
+            return math.pi
+        if node.id == "e":
+            return math.e
+        raise ValueError(f"unknown name: {node.id}")
+    if isinstance(node, ast.UnaryOp):
+        value = _eval_math_node(node.operand, functions, depth + 1)
+        if isinstance(node.op, ast.UAdd):
+            return _calc_number(+value)
+        if isinstance(node.op, ast.USub):
+            return _calc_number(-value)
+        raise ValueError("unsupported unary operator")
+    if isinstance(node, ast.BinOp):
+        if isinstance(node.op, ast.Pow):
+            return _calc_pow(
+                _eval_math_node(node.left, functions, depth + 1),
+                _eval_math_node(node.right, functions, depth + 1),
+            )
+        operate = _CALC_BINOPS.get(type(node.op))
+        if operate is None:
+            raise ValueError("unsupported operator")
+        return _calc_number(
+            operate(
+                _eval_math_node(node.left, functions, depth + 1),
+                _eval_math_node(node.right, functions, depth + 1),
+            )
+        )
+    if isinstance(node, ast.Call):
+        if node.keywords or not isinstance(node.func, ast.Name):
+            raise ValueError("only plain math calls are allowed")
+        function = functions.get(node.func.id)
+        if function is None:
+            raise ValueError(f"unknown function: {node.func.id}")
+        args = [_eval_math_node(arg, functions, depth + 1) for arg in node.args]
+        return _calc_number(function(*args))
+    raise ValueError("unsupported syntax")
+
+
 class MathCalculatorTool(BaseTool):
-    """Tool for mathematical calculations using Python's math module."""
+    """Arithmetic and math-module calls. Not a Python evaluator."""
 
     def __init__(self):
         super().__init__()
         self.name = "calculate"
         self.description = (
-            "Perform mathematical calculations. Supports basic arithmetic, trigonometry, "
-            "logarithms, etc. Examples: '2+2', 'sqrt(16)', 'sin(pi/2)'"
+            "Perform mathematical calculations. Supports arithmetic, trigonometry, "
+            "and logarithms. Examples: '2+2', 'sqrt(16)', 'sin(pi/2)'. "
+            "Attribute access, indexing, and other Python syntax are rejected."
         )
         self.risk_level = "no"
         self.parameters = {
@@ -479,41 +637,14 @@ class MathCalculatorTool(BaseTool):
             "properties": {
                 "expression": {
                     "type": "string",
-                    "description": "Mathematical expression to evaluate",
+                    "description": "Arithmetic expression or math function call",
                 }
             },
             "required": ["expression"],
         }
 
     async def execute(self, expression: str) -> str:
-        import math
-
         try:
-            safe_globals = {
-                "__builtins__": {},
-                "abs": abs,
-                "round": round,
-                "min": min,
-                "max": max,
-                "sum": sum,
-                "pow": pow,
-                "sqrt": math.sqrt,
-                "sin": math.sin,
-                "cos": math.cos,
-                "tan": math.tan,
-                "asin": math.asin,
-                "acos": math.acos,
-                "atan": math.atan,
-                "log": math.log,
-                "log10": math.log10,
-                "exp": math.exp,
-                "pi": math.pi,
-                "e": math.e,
-                "ceil": math.ceil,
-                "floor": math.floor,
-                "factorial": math.factorial,
-            }
-            result = eval(expression, safe_globals, {})
-            return f"Result: {result}"
+            return f"Result: {_eval_math(expression)}"
         except Exception as e:
             return f"Error: {type(e).__name__}: {str(e)}"

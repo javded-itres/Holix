@@ -19,6 +19,8 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset(
         "workspace_holix",
         "ask_user",
         "review_memory",
+        "remember_fact",
+        "core_memory",
         "search_document",
         "read_document",
         "todo_write",
