@@ -11,6 +11,7 @@
 ### Fixed
 
 - **PTY shell** — `run_terminal_command` runs the body in a non-interactive bash. An unclosed quote or heredoc is a syntax error instead of a prompt that waits forever and leaves a background task running. If that shell is already stuck waiting for input, Holix resets it and runs the command once more.
+- **Calculator** — `calculate` and `math_calculator` walk an arithmetic tree. Attribute access, indexing, comprehensions, and other Python syntax are rejected. A huge factorial or exponent is rejected before it runs.
 
 ## 1.1.25 — 2026-12-16
 

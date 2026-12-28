@@ -333,8 +333,8 @@ class RiskClassifier:
         if tool_name == "web_search":
             return RiskLevel.LOW, "Web search (read-only)", None
 
-        # MathCalculatorTool: always NO
-        if tool_name == "calculate":
+        # MathCalculatorTool: arithmetic AST only, no Python eval.
+        if tool_name in {"calculate", "math_calculator"}:
             return RiskLevel.NO, "Pure calculation", None
 
         # Default: use the declarative baseline
