@@ -174,14 +174,37 @@ def _argument_path(arguments: dict[str, Any]) -> str:
     return ""
 
 
+_BROAD_HOME = frozenset(
+    {"Downloads", "Desktop", "Documents", "Movies", "Music", "Pictures", "Library"}
+)
+
+
+def _normalized_absolute(raw: str) -> str:
+    """Absolute path with ``~`` expanded. No filesystem access."""
+    text = (raw or "").strip()
+    if not text or "\x00" in text:
+        return ""
+    resolved = os.path.normpath(os.path.expanduser(text))
+    if not os.path.isabs(resolved):
+        return ""
+    return resolved
+
+
+def _refused_root(resolved: str) -> bool:
+    """Home, the disk root, temp, and the broad home folders are not pins."""
+    home = os.path.normpath(os.path.expanduser("~"))
+    if resolved in {"/", "/Users", "/tmp", "/private/tmp", home}:
+        return True
+    return os.path.dirname(resolved) == home and os.path.basename(resolved) in _BROAD_HOME
+
+
 def _canonical_pinned(profile: str, raw: str) -> str:
     """Resolved file path when it stays inside a pinned directory."""
     from core.paths import PathTraversalError, realpath_under
 
-    text = (raw or "").strip()
-    if not text or "\x00" in text or _safe_root(text):
+    expanded = _normalized_absolute(raw)
+    if not expanded or _refused_root(expanded):
         return ""
-    expanded = os.path.normpath(os.path.expanduser(text))
     for root in pinned_directories(profile):
         base = os.path.normpath(root)
         if not base or (expanded != base and not expanded.startswith(base + os.sep)):
@@ -193,25 +216,16 @@ def _canonical_pinned(profile: str, raw: str) -> str:
             resolved = realpath_under(base, relative)
         except PathTraversalError:
             continue
+        if resolved.is_dir():
+            continue
         if resolved.is_file() or resolved.parent.is_dir():
             return str(resolved)
     return ""
 
 
 def _safe_root(raw: str) -> str:
-    text = (raw or "").strip()
-    if not text or "\x00" in text:
-        return ""
-    resolved = os.path.normpath(os.path.expanduser(text))
-    if not os.path.isabs(resolved):
-        return ""
-    home = os.path.normpath(os.path.expanduser("~"))
-    blocked = {"/", "/Users", "/tmp", "/private/tmp", home}
-    broad = {"Downloads", "Desktop", "Documents", "Movies", "Music", "Pictures", "Library"}
-    if resolved in blocked or (
-        os.path.dirname(resolved) == home and os.path.basename(resolved) in broad
-    ):
-        return ""
-    if not os.path.isdir(resolved):
+    """Pin directory as a normalized absolute path. Existence is not checked."""
+    resolved = _normalized_absolute(raw)
+    if not resolved or _refused_root(resolved):
         return ""
     return resolved
