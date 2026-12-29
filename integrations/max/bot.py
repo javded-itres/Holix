@@ -621,6 +621,26 @@ class HelixMaxBot:
         except Exception:
             logger.exception("MAX extension gate/command failed")
 
+        if text.strip().lower().startswith("/advice"):
+            from core.attention.deliver import try_advice_command
+
+            note = await try_advice_command(
+                session.profile,
+                text,
+                agent=getattr(session, "agent", None),
+            )
+            if note:
+                await client.send_message(
+                    note,
+                    **reply_kwargs_for_session(
+                        user_id=uid,
+                        reply_user_id=reply_user_id,
+                        reply_chat_id=reply_chat_id,
+                        chat_type=chat_type,
+                    ),
+                )
+            return
+
         await host.handle_user_text(text)
 
     async def _handle_message_media(

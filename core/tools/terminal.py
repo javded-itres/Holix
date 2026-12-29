@@ -133,6 +133,34 @@ def terminal_whitelist_enabled() -> bool:
     return bool(settings.terminal_command_whitelist)
 
 
+def dangerous_patterns_enabled() -> bool:
+    """Whether destructive-pattern blocking is enforced.
+
+    Independent of the allowlist: with ``HOLIX_TERMINAL_COMMAND_WHITELIST=false``
+    the patterns still apply unless this is false. Priority mirrors
+    :func:`terminal_whitelist_enabled` — profile ``.env``, then process env,
+    then the settings singleton.
+    """
+    try:
+        from core.env_loader import read_profile_env_map
+        from core.terminal_whitelist_config import (
+            DANGEROUS_PATTERNS_KEY,
+            DANGEROUS_PATTERNS_LEGACY_KEY,
+            read_dangerous_patterns_enabled,
+        )
+
+        profile = _runtime_whitelist_profile()
+        env_map = read_profile_env_map(profile)
+        if DANGEROUS_PATTERNS_KEY in env_map or DANGEROUS_PATTERNS_LEGACY_KEY in env_map:
+            return read_dangerous_patterns_enabled(profile)
+    except Exception:
+        pass
+    for key in ("HOLIX_TERMINAL_DANGEROUS_PATTERNS", "TERMINAL_DANGEROUS_PATTERNS"):
+        if key in os.environ:
+            return _env_bool(os.environ.get(key), default=True)
+    return bool(settings.terminal_dangerous_patterns)
+
+
 def terminal_whitelist_extra() -> str:
     """Extra allowlist prefixes — profile file first (same reason as enabled)."""
     try:
@@ -612,13 +640,18 @@ class TerminalTool(BaseTool):
                 "here; only *starting* the server belongs in start_background_process."
             )
 
-        # Destructive patterns always apply; full command allowlist is optional.
+        # The full command allowlist is optional; destructive patterns are a
+        # separate guard that can be turned off entirely for trusted hosts.
+        check_danger = dangerous_patterns_enabled()
         if terminal_whitelist_enabled():
             command_whitelist.apply_extra(terminal_whitelist_extra())
-            allowed, reason = command_whitelist.is_command_allowed(command)
+            allowed, reason = command_whitelist.is_command_allowed(
+                command,
+                check_dangerous=check_danger,
+            )
             if not allowed:
                 return f"Error: Command blocked by safety policy. {reason}"
-        else:
+        elif check_danger:
             blocked_danger, danger_reason = command_whitelist.blocks_dangerous_patterns(command)
             if blocked_danger:
                 return f"Error: Command blocked by safety policy. {danger_reason}"

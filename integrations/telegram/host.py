@@ -261,6 +261,9 @@ class TelegramHost:
         restored = restore_session_model(self)
         label = restored or (self.agent.model if self.agent else "—")
         pin_conversation_to_workspace_root(self, self._session.conversation_id)
+        from core.attention.deliver import rebind_advice_sink
+
+        rebind_advice_sink(self._session)
         self.transcript_write(f"new session {self._session.conversation_id} · model {label}")
         await self._interactive.show_workspace_picker()
 
@@ -291,6 +294,9 @@ class TelegramHost:
             self.transcript_write("invalid session")
             return
         self._session.conversation_id = sessions[index - 1]["conversation_id"]
+        from core.attention.deliver import rebind_advice_sink
+
+        rebind_advice_sink(self._session)
         self._session.pending_files.clear()
         from core.session_models import restore_session_model
 

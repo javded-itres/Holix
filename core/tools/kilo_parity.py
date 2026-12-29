@@ -131,8 +131,9 @@ class SessionGoalTool(BaseTool):
         self.name = "session_goal"
         self.description = (
             "Keep one objective active across turns. action=start | status | pause | "
-            "resume | clear | report. report uses status=complete or status=blocked. "
-            "While the goal is active, ask_user is refused."
+            "resume | clear | report | steer. report uses status=complete or status=blocked. "
+            "steer adds an instruction to the running goal. The objective limit is 8000 "
+            "characters. While the goal is active, ask_user is refused."
         )
         self.risk_level = "no"
         self.parameters = {
@@ -140,7 +141,7 @@ class SessionGoalTool(BaseTool):
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["start", "status", "pause", "resume", "clear", "report"],
+                    "enum": ["start", "status", "pause", "resume", "clear", "report", "steer"],
                 },
                 "objective": {"type": "string"},
                 "status": {"type": "string", "enum": ["complete", "blocked"]},
@@ -157,9 +158,11 @@ class SessionGoalTool(BaseTool):
         reason: str = "",
     ) -> str:
         from core.runtime.session_goal import (
+            GoalTooLong,
             clear_goal,
             get_goal,
             pause_goal,
+            push_goal_steer,
             report_goal,
             resume_goal,
             start_goal,
@@ -171,7 +174,15 @@ class SessionGoalTool(BaseTool):
         if act == "start":
             if not (objective or "").strip():
                 return _dump({"ok": False, "error": "objective is required"})
-            goal = start_goal(profile, conversation, objective)
+            try:
+                goal = start_goal(profile, conversation, objective)
+            except GoalTooLong as exc:
+                return _dump({"ok": False, "error": str(exc)})
+            return _dump({"ok": True, **goal.as_dict()})
+        if act == "steer":
+            goal = push_goal_steer(profile, conversation, objective or reason)
+            if goal is None:
+                return _dump({"ok": False, "error": "no active goal"})
             return _dump({"ok": True, **goal.as_dict()})
         if act == "status":
             goal = get_goal(profile, conversation)

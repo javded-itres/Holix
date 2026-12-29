@@ -872,6 +872,23 @@ class HolixTelegramBot:
                 message.from_user.id,
                 blocking=False,
             )
+            if message.text.strip().lower().startswith("/advice"):
+                try:
+                    session = await self._get_session(
+                        message.chat.id, message.from_user.id, bot=bot
+                    )
+                except Exception:
+                    return
+                from core.attention.deliver import try_advice_command
+
+                note = await try_advice_command(
+                    session.profile,
+                    message.text,
+                    agent=getattr(session, "agent", None),
+                )
+                if note:
+                    await message.answer(note)
+                return
             if message.text.strip().startswith("/"):
                 return
             try:

@@ -439,6 +439,15 @@ class Settings(BaseSettings):
             "TERMINAL_WHITELIST_EXTRA",
         ),
     )
+    # Destructive shell patterns (rm -rf, dd, curl | sh, …). Applies even when
+    # the allowlist is off; set false only for a fully trusted host.
+    terminal_dangerous_patterns: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "HOLIX_TERMINAL_DANGEROUS_PATTERNS",
+            "TERMINAL_DANGEROUS_PATTERNS",
+        ),
+    )
 
     # Telegram
     telegram_require_allowlist_in_production: bool = True

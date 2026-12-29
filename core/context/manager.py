@@ -198,6 +198,7 @@ class ContextManager:
         *,
         conversation_id: str | None = None,
         include_system_reserve: bool = False,
+        extra_tokens: int = 0,
     ) -> dict[str, Any]:
         """Get current context usage information.
 
@@ -211,16 +212,20 @@ class ContextManager:
             messages_count (int), context_window (int).
         """
         usage = self._build_usage(messages, conversation_id=conversation_id)
-        if not include_system_reserve or not self.system_prompt_reserve:
+        extra = max(0, int(extra_tokens or 0))
+        reserve = self.system_prompt_reserve if include_system_reserve else 0
+        added = reserve + extra
+        if not added:
             return usage
-        used = int(usage["used"]) + self.system_prompt_reserve
+        used = int(usage["used"]) + added
         total = int(usage["total"]) or self.context_window
         percent = (used / total * 100) if total > 0 else 0.0
         return {
             **usage,
             "used": used,
             "percent": round(percent, 1),
-            "system_reserve": self.system_prompt_reserve,
+            "system_reserve": reserve,
+            "extra_tokens": extra,
         }
 
     def display_usage(
@@ -408,6 +413,7 @@ class ContextManager:
         messages: list[dict[str, Any]],
         *,
         conversation_id: str | None = None,
+        extra_tokens: int = 0,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Automatically compress context if usage exceeds threshold.
 
@@ -431,6 +437,7 @@ class ContextManager:
                 current,
                 conversation_id=conversation_id,
                 include_system_reserve=True,
+                extra_tokens=extra_tokens,
             )
             percent = usage["percent"]
 
@@ -457,6 +464,7 @@ class ContextManager:
                     current,
                     conversation_id=conversation_id,
                     include_system_reserve=True,
+                    extra_tokens=extra_tokens,
                 )
                 if follow_up["percent"] < self.compression_threshold * 100:
                     break

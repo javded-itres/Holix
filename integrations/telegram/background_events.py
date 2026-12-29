@@ -11,8 +11,34 @@ from core.subagents.interaction_events import SubAgentQuestionEvent
 logger = logging.getLogger(__name__)
 
 
+def _register_telegram_advice(bot: Any, session: Any) -> None:
+    """One sink for this chat. A later session id reuses the same function."""
+    from core.attention.deliver import format_advice, register_advice_sink
+
+    sink = getattr(session, "_advice_sink", None)
+    if sink is None:
+
+        async def _push(episode: dict[str, Any]) -> None:
+            if str(episode.get("profile") or "") != str(getattr(session, "profile", "") or ""):
+                return
+            if str(episode.get("conversation_id") or "") != str(
+                getattr(session, "conversation_id", "") or ""
+            ):
+                return
+            await bot.send_message(getattr(session, "chat_id", None), format_advice(episode)[:3900])
+
+        sink = _push
+        session._advice_sink = sink
+    register_advice_sink(
+        str(getattr(session, "profile", "") or ""),
+        str(getattr(session, "conversation_id", "") or ""),
+        sink,
+    )
+
+
 def attach_telegram_background_events(bot: Any, session: Any) -> None:
     """Keep delivering sub-agent questions after agent.run() unsubscribes the live UI."""
+    _register_telegram_advice(bot, session)
     agent = getattr(session, "agent", None)
     if agent is None or not getattr(agent, "events", None):
         return

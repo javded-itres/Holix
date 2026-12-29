@@ -69,6 +69,8 @@ from core.llm.step_timeout import (
 from core.llm.tool_calls import (
     extract_textual_tool_calls,
     looks_like_leaked_tool_markup,
+    normalize_model_tool_calls,
+    schema_tool_names,
     strip_tool_call_markup,
 )
 from core.llm.usage import (
@@ -1120,17 +1122,20 @@ async def _react_non_streaming(
 
     if message.tool_calls:
         # Tool calls requested
-        tool_calls = [
-            {
-                "id": tc.id,
-                "type": tc.type,
-                "function": {
-                    "name": tc.function.name,
-                    "arguments": tc.function.arguments,
-                },
-            }
-            for tc in message.tool_calls
-        ]
+        tool_calls = normalize_model_tool_calls(
+            [
+                {
+                    "id": tc.id,
+                    "type": tc.type,
+                    "function": {
+                        "name": tc.function.name,
+                        "arguments": tc.function.arguments,
+                    },
+                }
+                for tc in message.tool_calls
+            ],
+            _agent_tool_names(agent, tools),
+        )
         msg_dict["tool_calls"] = tool_calls
         tool_calls, media_stop = _collapse_media_calls(
             state, tool_calls, step_count, conversation_id, agent
@@ -1457,6 +1462,22 @@ def _streaming_tool_step_or_nudge(
     )
 
 
+def _agent_tool_names(agent: Any, tools: list[Any] | None = None) -> set[str]:
+    """Names the model was allowed to call on this step."""
+    if tools:
+        return schema_tool_names(tools)
+    registry = getattr(agent, "tools", None) if agent else None
+    getter = getattr(registry, "get_schemas", None)
+    if not callable(getter):
+        return set()
+    slot = getattr(agent, "agent_slot", "main") or "main"
+    try:
+        return schema_tool_names(getter(for_agent_slot=slot))
+    except Exception:
+        logger.debug("tool name list unavailable", exc_info=True)
+        return set()
+
+
 def _streaming_tool_calls_step_result(
     *,
     state,
@@ -1467,7 +1488,10 @@ def _streaming_tool_calls_step_result(
     tool_calls_dict: dict[int, dict[str, Any]],
 ) -> dict:
     """Return a ReAct step that executes accumulated streaming tool calls."""
-    tool_calls = list(tool_calls_dict.values())
+    tool_calls = normalize_model_tool_calls(
+        list(tool_calls_dict.values()),
+        _agent_tool_names(agent),
+    )
     messages = list(state.get("messages", []))
     scrubbed = scrub_false_empty_claim_content(
         current_content,

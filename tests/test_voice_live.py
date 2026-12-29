@@ -729,6 +729,42 @@ async def test_begin_conversation_keeps_each_story(tmp_path, monkeypatch) -> Non
 
 
 @pytest.mark.asyncio
+async def test_ask_stays_in_the_story(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("HOLIX_HOME", str(tmp_path))
+    from core.voice.rooms import DialogueRooms, story_path
+
+    book = DialogueRooms()
+
+    async def factory() -> LiveVoiceSession:
+        return LiveVoiceSession(ScriptHooks(["ок"]), conversation_id="voice-a")
+
+    session = await book.acquire("default", "local", factory)
+    session._remember(
+        VoiceEvent(
+            type="ask",
+            text="Включить terminal?",
+            tool_id="subq_1",
+            tool_name="ask_user",
+            tool_args='{"reason":"нет shell","questions":[{"id":"q","prompt":"Включить terminal?"}]}',
+        )
+    )
+    rows = json.loads(story_path("default", "local", "voice-a").read_text(encoding="utf-8"))
+    assert rows[-1]["type"] == "ask"
+    assert rows[-1]["id"] == "subq_1"
+    assert "terminal" in rows[-1]["text"]
+    session._story.clear()
+    session.load_story()
+    replay = [event for event in session.replay() if event.type == "ask"]
+    assert len(replay) == 1
+    assert replay[0].tool_id == "subq_1"
+    session._finish_ask("subq_1", '{"answers":{"q":["yes"]}}')
+    done = [event for event in session.replay() if event.type == "ask"]
+    assert done[0].state == "done"
+    assert "yes" in done[0].tool_args
+    session.close()
+
+
+@pytest.mark.asyncio
 async def test_parallel_rooms_keep_both_conversations(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("HOLIX_HOME", str(tmp_path))
     from core.voice.rooms import DialogueRooms

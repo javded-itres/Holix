@@ -40,6 +40,7 @@ from core.agent_events import (
     ToolCallResultEvent,
     ToolCallStartEvent,
 )
+from core.llm.tool_calls import normalize_model_tool_calls, schema_tool_names
 from core.prompt_builder import build_system_prompt, tools_prompt_policy
 
 
@@ -296,7 +297,12 @@ async def run_agent_loop(
                             finish_reason == "stop" and has_stream_tools
                         ):
                             # Tool calls arrived via streaming (some providers use finish_reason=stop)
-                            tool_calls = list(tool_calls_dict.values())
+                            tool_calls = normalize_model_tool_calls(
+                                list(tool_calls_dict.values()),
+                                schema_tool_names(
+                                    agent.tools.get_schemas(for_agent_slot=agent_slot)
+                                ),
+                            )
                             assistant_msg = {
                                 "role": "assistant",
                                 "content": current_content,
@@ -410,23 +416,40 @@ async def run_agent_loop(
                     msg_dict = {"role": "assistant", "content": message.content or ""}
 
                     if message.tool_calls:
-                        msg_dict["tool_calls"] = [
-                            {
-                                "id": tc.id,
-                                "type": tc.type,
-                                "function": {
-                                    "name": tc.function.name,
-                                    "arguments": tc.function.arguments,
-                                },
-                            }
-                            for tc in message.tool_calls
-                        ]
+                        tool_calls = normalize_model_tool_calls(
+                            [
+                                {
+                                    "id": tc.id,
+                                    "type": tc.type,
+                                    "function": {
+                                        "name": tc.function.name,
+                                        "arguments": tc.function.arguments,
+                                    },
+                                }
+                                for tc in message.tool_calls
+                            ],
+                            schema_tool_names(agent.tools.get_schemas(for_agent_slot=agent_slot)),
+                        )
+                        msg_dict["tool_calls"] = tool_calls
                         messages.append(msg_dict)
 
-                        for tool_call in message.tool_calls:
-                            tool_name = tool_call.function.name
-                            tool_id = tool_call.id
-                            args_raw = tool_call.function.arguments
+                        for tc_data in tool_calls:
+                            tool_name = tc_data["function"]["name"]
+                            tool_id = tc_data.get("id", "")
+                            args_raw = tc_data["function"]["arguments"]
+                            tool_call = type(
+                                "_NormalizedToolCall",
+                                (),
+                                {
+                                    "id": tool_id,
+                                    "type": tc_data.get("type", "function"),
+                                    "function": type(
+                                        "obj",
+                                        (),
+                                        {"name": tool_name, "arguments": args_raw},
+                                    )(),
+                                },
+                            )()
 
                             yield ToolCallStartEvent(
                                 tool_name=tool_name,

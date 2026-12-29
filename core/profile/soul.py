@@ -254,11 +254,19 @@ def load_soul_md(
 def format_soul_block(profile: str | None = None) -> str:
     body = load_soul_md(profile)
     name = (profile or "default").strip() or "default"
+    warning = ""
+    try:
+        from core.runtime.prompt_budget import soul_warning
+
+        warning = soul_warning(profile)
+    except Exception:
+        warning = ""
+    note = f"\n\n{warning}" if warning else ""
     return (
         f"## Agent Soul (profiles/{name}/{SOUL_MD_FILENAME})\n"
         "This is your persistent identity for this Holix profile. "
         "Follow it in every reply; it reloads from disk on new sessions and after compression.\n\n"
-        f"{body}"
+        f"{body}{note}"
     )
 
 

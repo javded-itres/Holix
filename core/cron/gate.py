@@ -24,10 +24,12 @@ async def evaluate_gate(command: str, *, cwd: str | None, timeout_s: float = 20.
     if not text:
         return GateDecision(skip=False)
     from core.security.safety import command_whitelist
+    from core.tools.terminal import dangerous_patterns_enabled
 
-    blocked, why = command_whitelist.blocks_dangerous_patterns(text)
-    if blocked:
-        return GateDecision(skip=True, reason=f"gate blocked: {why}")
+    if dangerous_patterns_enabled():
+        blocked, why = command_whitelist.blocks_dangerous_patterns(text)
+        if blocked:
+            return GateDecision(skip=True, reason=f"gate blocked: {why}")
 
     proc = await asyncio.create_subprocess_shell(
         text,

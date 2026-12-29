@@ -137,6 +137,7 @@ holix -p dev profile whitelist list
 |------------|--------------|----------|
 | `HOLIX_TERMINAL_COMMAND_WHITELIST` | `true` | Проверять whitelist для `run_terminal_command` |
 | `HOLIX_TERMINAL_WHITELIST_EXTRA` | пусто | Доп. команды или префиксы через запятую |
+| `HOLIX_TERMINAL_DANGEROUS_PATTERNS` | `true` | Блокировать опасные паттерны (`rm -rf`, `curl \| sh`, …) в терминале, `ssh_exec` и cron-гейтах |
 
 Встроенные команды платформы всегда разрешены. См. [SECURITY.md](SECURITY.md).
 

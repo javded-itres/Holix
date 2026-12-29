@@ -103,7 +103,11 @@ async def test_prepare_session_auto_compress_persists_for_telegram_conversation(
 
     messages, was_compressed = await prepare_session(agent, "new question", conversation_id)
     assert was_compressed is True
-    assert len(messages) == 3
+    # Soul, compressed history, then the new turn. The new text is stored after
+    # compression so it is not summarized away.
+    assert len(messages) == 4
     assert messages[0]["metadata"]["type"] == "agent_soul"
+    assert messages[-1]["role"] == "user"
+    assert messages[-1]["content"] == "new question"
     stored = await agent.memory.get_conversation(conversation_id)
     assert any("summary" in (m.get("content") or "") for m in stored)

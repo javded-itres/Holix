@@ -180,13 +180,14 @@ _WORKER_SOURCE = textwrap.dedent(
                 g[mod] = _builtins.__import__(mod)
             except ImportError:
                 pass
-        loc = {}
+        # One namespace. A separate locals dict hides assignments from
+        # comprehensions and lambdas (NameError on the name just set).
         try:
             with redirect_stdout(stdout_c), redirect_stderr(stderr_c):
                 try:
-                    result_value = eval(code, g, loc)
+                    result_value = eval(code, g)
                 except SyntaxError:
-                    exec(code, g, loc)
+                    exec(code, g)
             out = {
                 "ok": True,
                 "stdout": stdout_c.getvalue(),
@@ -441,13 +442,12 @@ class PythonExecutorTool(BaseTool):
         stderr_capture = StringIO()
         result_value = None
         safe_globals = self._make_globals()
-        safe_locals: dict = {}
         try:
             with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
                 try:
-                    result_value = eval(code, safe_globals, safe_locals)
+                    result_value = eval(code, safe_globals)
                 except SyntaxError:
-                    exec(code, safe_globals, safe_locals)
+                    exec(code, safe_globals)
             data = {
                 "ok": True,
                 "stdout": stdout_capture.getvalue(),

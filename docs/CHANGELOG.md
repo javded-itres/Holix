@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 1.1.27 — 2026-12-29
+
+### Added
+
+- **Goal steer** — `/goal steer` and a typed Dialogue message during an active goal add an instruction instead of cancelling the turn. A goal longer than 8000 characters is rejected. When the continuation budget ends the goal, the reply says the limit stopped it.
+- **Shared session** — a TUI and a Dialogue page on the same conversation warn that the other client does not see unsaved edits. The exclusive TUI lock stays.
+- **Prompt budget** — `/status` and `/skills` show SOUL.md against 200 lines or 25KB and the token cost of each skill.
+- **MCP progress** — a long MCP tool call appears in the Dialogue activity list with its progress message.
+- **Context reserve** — history is compressed before the new user message is stored, counting that message and a short reply so the new text is not summarized away.
+- **Reply quote** — Dialogue can quote a message or a code block. The composer shows a chip that jumps back to the source, and the next turn sends the quote to the agent.
+- **Terminal pattern guard option** — `HOLIX_TERMINAL_DANGEROUS_PATTERNS` (default `true`) controls the destructive-pattern layer independently of the command whitelist. Setting it false turns the layer off for `run_terminal_command`, `ssh_exec`, and cron gates; `holix profile whitelist dangerous status|enable|disable` writes the per-profile toggle.
+- **Advice** — open questions, background processes, tasks, and quiet todos stay out of the chat until the user accepts one. A calendar change or an edit outside the pinned workspace can pause for a preview first.
+- **Voice page tools** — the live dialogue socket can list todos, watch a background job, and search the session.
+
+### Fixed
+
+- **Tool call JSON** — a model that glues two JSON values into one `arguments` string is repaired before the next completion. llama.cpp no longer answers HTTP 500 with `unexpected '{'`.
+- **`curl | sh` false positives** — the destructive-pattern regex no longer matches `sh` inside an argument or a later command. `curl … | python3 …`, a model named `DFlash2`, and `docker exec … sh -c` pass; `curl … | sh`, `| bash`, `| sudo sh`, `| /bin/sh`, and `curl … | tee … | sh` stay blocked.
+- **Python executor** — assignments are visible inside a generator or comprehension in the same snippet.
+
+### Tests
+
+- Concatenated tool arguments keep the first object. A glued tool name splits when each part is a registered tool.
+
 ## 1.1.26 — 2026-12-29
 
 ### Added

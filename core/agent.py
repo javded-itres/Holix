@@ -632,7 +632,7 @@ class HolixAgent:
         from core.llm.side_model import maybe_store_session_title
         from core.runtime.executor import run_holix
         from core.runtime.file_snapshots import mark_turn_open
-        from core.runtime.session_goal import continuation_message, pause_goal
+        from core.runtime.session_goal import continuation_message, pause_goal, take_limit_notice
         from core.tools.execution_context import is_run_cancelled
 
         mark_turn_open(getattr(self.config, "profile_name", None), conversation_id)
@@ -672,6 +672,10 @@ class HolixAgent:
                 pending = nxt
         finally:
             self.events.unsubscribe(_capture_bus_final)
+
+        notice = take_limit_notice(profile, conversation_id)
+        if notice:
+            final_response = (final_response.rstrip() + "\n\n" + notice).strip()
 
         if not (final_response or "").strip() and (bus_final or "").strip():
             final_response = bus_final

@@ -39,8 +39,40 @@ class MCPTool(BaseTool):
 
     async def execute(self, **kwargs: Any) -> str:
         """Delegate to the MCP session via manager. Always returns str (error strings on failure)."""
+        from core.mcp.progress import get_mcp_progress
+
+        profile = "default"
+        conversation_id = "default"
         try:
-            result = await self._manager.call_tool(self.server_name, self.tool_name, kwargs)
+            from core.tools.execution_context import get_conversation_id, get_profile_name
+
+            profile = get_profile_name() or profile
+            conversation_id = get_conversation_id() or conversation_id
+        except Exception:
+            pass
+        progress = get_mcp_progress()
+        run_id = progress.start(
+            server=self.server_name,
+            tool=self.tool_name,
+            profile=profile,
+            conversation_id=conversation_id,
+        )
+
+        def _on_progress(amount: Any, total: Any, message: Any) -> None:
+            progress.update(
+                run_id,
+                progress=float(amount or 0),
+                total=None if total is None else float(total),
+                message=str(message or ""),
+            )
+
+        try:
+            result = await self._manager.call_tool(
+                self.server_name,
+                self.tool_name,
+                kwargs,
+                progress_callback=_on_progress,
+            )
             # MCP result is usually list of content items; normalize to text
             if isinstance(result, dict):
                 # Some servers return structured
@@ -60,3 +92,5 @@ class MCPTool(BaseTool):
             # Surface the inner error from the MCP server (e.g. backend API failures like 525)
             # The full tool name is already known to the caller/LLM.
             return f"Error from MCP server '{self.server_name}' (tool {self.tool_name}): {exc}"
+        finally:
+            progress.finish(run_id)

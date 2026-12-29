@@ -7,6 +7,7 @@ import json
 from core.security.permissions import PermissionChecker
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel
 
 from api.deps import (
     ensure_resource_profile,
@@ -59,6 +60,155 @@ def _require_session(
     return session
 
 
+class AttentionSettingsBody(BaseModel):
+    enabled: bool
+
+
+class AttentionDecisionBody(BaseModel):
+    action: str
+    choice: str = ""
+
+
+class AttentionFactsBody(BaseModel):
+    app: str = ""
+    title: str = ""
+    paths: list[str] = []
+    locked: bool = False
+
+
+@router.get("/attention")
+async def attention_feed(
+    store: FromDishka[SessionsStore],
+    host_profile: FromDishka[HostProfileName],
+    registry: FromDishka[ProfileAgentRegistry],
+    key_info: dict = Depends(verify_api_key),
+    x_holix_profile: str | None = Header(None),
+    x_hermes_profile: str | None = Header(None),
+):
+    """Pending advice for the current profile. Other profiles are not listed."""
+    from core.attention.collect import collect_episodes, open_book
+
+    profile = _profile(x_holix_profile, x_hermes_profile, host_profile=str(host_profile))
+    book = open_book(profile)
+    sessions = store.list(profile=profile, limit=100)
+    agent = None
+    try:
+        agent = await registry.get_agent(profile)
+    except Exception:
+        agent = None
+    episodes = collect_episodes(profile, sessions, agent, book)
+    fresh = {item for item in book.just_shown}
+    if fresh:
+        from core.attention.deliver import deliver_episodes
+
+        pending = [episode for episode in episodes if str(episode.get("id") or "") in fresh]
+        try:
+            await deliver_episodes(profile, pending)
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).debug("advice delivery failed", exc_info=True)
+    return {"enabled": book.enabled, "profile": profile, "episodes": episodes}
+
+
+@router.post("/attention/settings")
+async def attention_settings(
+    body: AttentionSettingsBody,
+    host_profile: FromDishka[HostProfileName],
+    key_info: dict = Depends(verify_api_key),
+    x_holix_profile: str | None = Header(None),
+    x_hermes_profile: str | None = Header(None),
+):
+    from core.attention.collect import open_book
+
+    profile = _profile(x_holix_profile, x_hermes_profile, host_profile=str(host_profile))
+    book = open_book(profile)
+    book.set_enabled(body.enabled)
+    return {"enabled": book.enabled, "profile": profile}
+
+
+@router.get("/attention/watch")
+async def attention_watch(
+    host_profile: FromDishka[HostProfileName],
+    key_info: dict = Depends(verify_api_key),
+    x_holix_profile: str | None = Header(None),
+    x_hermes_profile: str | None = Header(None),
+):
+    """Folders pinned to this profile. Desktop watches only these."""
+    from core.attention.desktop_facts import pinned_directories
+
+    profile = _profile(x_holix_profile, x_hermes_profile, host_profile=str(host_profile))
+    return {"profile": profile, "roots": pinned_directories(profile)}
+
+
+@router.post("/attention/facts")
+async def attention_facts(
+    body: AttentionFactsBody,
+    host_profile: FromDishka[HostProfileName],
+    key_info: dict = Depends(verify_api_key),
+    x_holix_profile: str | None = Header(None),
+    x_hermes_profile: str | None = Header(None),
+):
+    """Store a desktop fact for this profile. It is not written into a session."""
+    from core.attention.desktop_facts import note_desktop_facts
+
+    profile = _profile(x_holix_profile, x_hermes_profile, host_profile=str(host_profile))
+    return note_desktop_facts(
+        profile,
+        app=body.app,
+        title=body.title,
+        paths=body.paths,
+        locked=body.locked,
+    )
+
+
+@router.post("/attention/{episode_id}")
+async def attention_decide(
+    episode_id: str,
+    body: AttentionDecisionBody,
+    store: FromDishka[SessionsStore],
+    host_profile: FromDishka[HostProfileName],
+    registry: FromDishka[ProfileAgentRegistry],
+    key_info: dict = Depends(verify_api_key),
+    x_holix_profile: str | None = Header(None),
+    x_hermes_profile: str | None = Header(None),
+):
+    """Accept writes the choice into the session. Reject writes nothing."""
+    from core.attention.collect import find_episode, open_book
+
+    profile = _profile(x_holix_profile, x_hermes_profile, host_profile=str(host_profile))
+    book = open_book(profile)
+    sessions = store.list(profile=profile, limit=100)
+    agent = None
+    try:
+        agent = await registry.get_agent(profile)
+    except Exception:
+        agent = None
+    episode = find_episode(profile, sessions, agent, episode_id)
+    if episode is None:
+        raise HTTPException(status_code=404, detail="Advice not found")
+    try:
+        result = book.apply(episode, body.action, body.choice)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    from core.attention.preview import release_preview
+
+    release_preview(episode_id, body.action, body.choice)
+    if result.get("written") and agent is not None:
+        conversation_id = str(result.get("conversation_id") or episode.get("conversation_id") or "")
+        if conversation_id:
+            try:
+                await agent.memory.save_message(
+                    conversation_id,
+                    "user",
+                    str(result.get("text") or ""),
+                    {"type": "advice", "id": episode_id},
+                )
+            except Exception:
+                result["written"] = False
+    return result
+
+
 @router.get("")
 async def list_sessions(
     store: FromDishka[SessionsStore],
@@ -91,7 +241,9 @@ async def create_session(
     x_holix_profile: str | None = Header(None),
     x_hermes_profile: str | None = Header(None),
 ):
-    profile = _profile(x_holix_profile, x_hermes_profile, body.profile, host_profile=str(host_profile))
+    profile = _profile(
+        x_holix_profile, x_hermes_profile, body.profile, host_profile=str(host_profile)
+    )
     session = store.create(profile=profile, title=body.title, source=body.source or "api")
     return session.to_dict()
 
@@ -237,6 +389,7 @@ async def session_chat_stream(
     x_hermes_profile: str | None = Header(None),
 ):
     from core.loop_streaming import StreamingAgentLoop
+
     profile = _profile(x_holix_profile, x_hermes_profile, host_profile=str(host_profile))
     session = _require_session(store, session_id, profile)
     try:

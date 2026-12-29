@@ -9,6 +9,8 @@ WHITELIST_ENABLED_KEY = "HOLIX_TERMINAL_COMMAND_WHITELIST"
 WHITELIST_ENABLED_LEGACY_KEY = "TERMINAL_COMMAND_WHITELIST"
 WHITELIST_EXTRA_KEY = "HOLIX_TERMINAL_WHITELIST_EXTRA"
 WHITELIST_EXTRA_LEGACY_KEY = "TERMINAL_WHITELIST_EXTRA"
+DANGEROUS_PATTERNS_KEY = "HOLIX_TERMINAL_DANGEROUS_PATTERNS"
+DANGEROUS_PATTERNS_LEGACY_KEY = "TERMINAL_DANGEROUS_PATTERNS"
 
 
 def parse_command_list(raw: str) -> list[str]:
@@ -46,6 +48,30 @@ def read_whitelist_extra(profile: str) -> list[str]:
         if key in env:
             return parse_command_list(env[key])
     return []
+
+
+def read_dangerous_patterns_enabled(profile: str) -> bool:
+    env = read_profile_env_map(profile)
+    for key in (DANGEROUS_PATTERNS_KEY, DANGEROUS_PATTERNS_LEGACY_KEY):
+        if key in env:
+            return _env_bool(env[key], default=True)
+    return True
+
+
+def set_dangerous_patterns_enabled(profile: str, enabled: bool) -> None:
+    import os
+
+    value = "true" if enabled else "false"
+    remove_profile_env_vars(
+        profile,
+        DANGEROUS_PATTERNS_KEY,
+        DANGEROUS_PATTERNS_LEGACY_KEY,
+    )
+    upsert_profile_env_var(profile, DANGEROUS_PATTERNS_KEY, value)
+    # Same as set_whitelist_enabled: a long-lived Studio process must see the
+    # toggle without a restart.
+    os.environ[DANGEROUS_PATTERNS_KEY] = value
+    os.environ[DANGEROUS_PATTERNS_LEGACY_KEY] = value
 
 
 def set_whitelist_enabled(profile: str, enabled: bool) -> None:

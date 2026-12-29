@@ -51,7 +51,17 @@ def current_steer() -> SteerBox | None:
 
 def steer_requested() -> bool:
     box = _box.get()
-    return bool(box and box.pending)
+    if box and box.pending:
+        return True
+    try:
+        from core.runtime.session_goal import goal_steer_pending
+        from core.tools.execution_context import get_conversation_id, get_profile_name
+
+        return goal_steer_pending(
+            get_profile_name() or "default", get_conversation_id() or "default"
+        )
+    except Exception:
+        return False
 
 
 async def absorb_steer(
@@ -60,10 +70,21 @@ async def absorb_steer(
     conversation_id: str,
 ) -> bool:
     """Append pending instructions as user messages. True when any were waiting."""
+    texts: list[str] = []
     box = _box.get()
-    if box is None or not box.pending:
+    if box is not None and box.pending:
+        texts.extend(box.drain())
+    try:
+        from core.runtime.session_goal import drain_goal_steer
+        from core.tools.execution_context import get_conversation_id, get_profile_name
+
+        profile = get_profile_name() or "default"
+        cid = conversation_id or get_conversation_id() or "default"
+        texts.extend(drain_goal_steer(profile, cid))
+    except Exception:
+        pass
+    if not texts:
         return False
-    texts = box.drain()
     memory = getattr(agent, "memory", None) if agent is not None else None
     for text in texts:
         messages.append({"role": "user", "content": text})

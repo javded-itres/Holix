@@ -5,6 +5,7 @@ from openai import AsyncOpenAI
 
 from config import settings
 from core.presenters.sse import (
+    ask_user_prompt,
     assistant_delta,
     hermes_tool_progress,
     run_completed,
@@ -24,6 +25,7 @@ from core.agent_events import (
     ToolCallStartEvent,
 )
 from core.runtime.executor import run_holix
+from core.subagents.interaction_events import SubAgentQuestionEvent
 
 
 class StreamingAgentLoop:
@@ -67,11 +69,13 @@ class StreamingAgentLoop:
 
                 elif isinstance(event, ToolCallResultEvent):
                     preview = event.result[:200]
-                    yield sse_data({
-                        "type": "tool_result",
-                        "tool": event.tool_name,
-                        "result": preview,
-                    })
+                    yield sse_data(
+                        {
+                            "type": "tool_result",
+                            "tool": event.tool_name,
+                            "result": preview,
+                        }
+                    )
                     yield tool_completed(event.tool_name, result_preview=preview)
 
                 elif isinstance(event, FinalResponseEvent):
@@ -79,15 +83,20 @@ class StreamingAgentLoop:
                     yield run_completed()
                     return
 
+                elif isinstance(event, SubAgentQuestionEvent):
+                    yield ask_user_prompt(event)
+
                 elif isinstance(event, ErrorEvent):
                     yield sse_data({"type": "error", "message": event.error})
                     return
 
                 elif isinstance(event, MaxStepsReachedEvent):
-                    yield sse_data({
-                        "type": "error",
-                        "message": f"Agent reached maximum steps ({event.max_steps})",
-                    })
+                    yield sse_data(
+                        {
+                            "type": "error",
+                            "message": f"Agent reached maximum steps ({event.max_steps})",
+                        }
+                    )
                     return
 
         except Exception as e:

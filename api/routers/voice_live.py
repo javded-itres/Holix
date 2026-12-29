@@ -571,11 +571,14 @@ async def voice_live(ws: WebSocket) -> None:
                 if text.startswith("/"):
                     session.handle_command(text)
                 else:
+                    from core.runtime.quote_reply import format_quoted_turn
+
                     agent_text, shown = await _voice_prompt_with_files(
                         text,
                         profile=profile,
                         conversation_id=str(getattr(session, "conversation_id", "") or ""),
                     )
+                    agent_text = format_quoted_turn(agent_text, payload.get("quote"))
                     session.submit_text(
                         agent_text,
                         mode,
@@ -624,9 +627,40 @@ async def voice_live(ws: WebSocket) -> None:
                 return
             elif kind == "agents":
                 await _handle_agents(ws, session, profile, payload, lock=send_lock)
+            elif kind == "search":
+                await _handle_search(ws, profile, payload, lock=send_lock)
+            elif kind == "todos":
+                await _handle_todos(ws, session, profile, payload, lock=send_lock)
+            elif kind == "monitor":
+                await _handle_monitor(ws, session, profile, payload, lock=send_lock)
             elif kind in {"new", "switch"}:
+                previous = str(getattr(session, "conversation_id", "") or "")
                 requested = str(payload.get("conversation_id") or "").strip()
                 session.begin_conversation(requested, announce=False)
+                _drop_presence(profile, previous, client_id)
+                await _announce_peers(ws, profile, session.conversation_id, client_id)
+
+    import uuid
+
+    from core.runtime.session_presence import drop as _drop_presence
+    from core.runtime.session_presence import peer_warning, touch
+
+    client_id = (ws.query_params.get("client") or "").strip() or f"dialogue-{uuid.uuid4().hex[:12]}"
+
+    async def _announce_peers(
+        socket: WebSocket, prof: str, conversation_id: str, client: str
+    ) -> None:
+        others = touch(prof, conversation_id, client, "dialogue")
+        if not others:
+            return
+        try:
+            await socket.send_json({"type": "peers", "text": peer_warning(others)})
+        except Exception:
+            logger.debug("peer warning was not sent", exc_info=True)
+
+    await _announce_peers(
+        ws, profile, str(getattr(session, "conversation_id", "") or ""), client_id
+    )
 
     reader = __import__("asyncio").create_task(inbound(), name="holix-voice-in")
     try:
@@ -643,6 +677,7 @@ async def voice_live(ws: WebSocket) -> None:
         pass
     finally:
         reader.cancel()
+        _drop_presence(profile, str(getattr(session, "conversation_id", "") or ""), client_id)
         if ended:
             session.close()
         else:
@@ -762,6 +797,247 @@ def _agent_catalog(agent: object) -> dict:
 
 
 _brief_tasks: dict[tuple[int, str], asyncio.Task] = {}
+
+
+async def _handle_todos(
+    ws: WebSocket,
+    session: object,
+    profile: str,
+    payload: dict,
+    *,
+    lock: asyncio.Lock,
+) -> None:
+    """Current session checklist: lets the client pin it before the next todo_write."""
+    op = str(payload.get("op") or "get").strip().lower()
+    if op not in {"get", "list"}:
+        return
+    cid = (
+        str(
+            payload.get("conversation_id") or getattr(session, "conversation_id", "") or "default"
+        ).strip()
+        or "default"
+    )
+    rows: list[dict] = []
+    try:
+        from core.runtime.todo_list import get_todos, items_as_dicts
+
+        rows = items_as_dicts(get_todos(profile, cid))
+    except Exception:
+        logger.debug("todos: could not read the session checklist", exc_info=True)
+    await _agents_send(
+        ws,
+        lock,
+        {"type": "todos", "op": "info", "conversation_id": cid, "items": rows},
+    )
+
+
+async def _handle_monitor(
+    ws: WebSocket,
+    session: object,
+    profile: str,
+    payload: dict,
+    *,
+    lock: asyncio.Lock,
+) -> None:
+    """Live activity for the current dialogue: sub-agents, tasks, processes."""
+    import time as _time
+
+    op = str(payload.get("op") or "").strip().lower()
+    agent = getattr(getattr(session, "hooks", None), "_agent", None)
+    conversation_id = str(getattr(session, "conversation_id", "") or "")
+
+    if op == "list":
+        rows: dict[str, list[dict]] = {"subagents": [], "tasks": [], "processes": [], "mcp": []}
+        manager = getattr(agent, "subagents", None)
+        try:
+            handles = (
+                manager.list_active()
+                if manager is not None and hasattr(manager, "list_active")
+                else []
+            )
+        except Exception:
+            handles = []
+        for handle in handles:
+            try:
+                row = handle.to_status_dict(include_activity=True, include_result=False)
+            except Exception:
+                continue
+            row["activity_log"] = list(row.get("activity_log") or [])[-12:]
+            row["awaiting_user"] = bool(getattr(handle, "awaiting_user", False))
+            rows["subagents"].append(row)
+        try:
+            from core.runtime.agent_tasks import get_agent_task_registry
+
+            rows["tasks"] = get_agent_task_registry().snapshot(
+                profile=profile, conversation_id=conversation_id
+            )
+        except Exception:
+            logger.debug("monitor: tasks unavailable", exc_info=True)
+        try:
+            from core.runtime.background_process import get_background_process_registry
+            from core.runtime.background_process_health import tail_log_file
+
+            registry = get_background_process_registry(profile)
+            for record in registry.list_for_scope(profile=profile, conversation_id=conversation_id):
+                running = record.is_running()
+                rows["processes"].append(
+                    {
+                        "id": record.process_id,
+                        "label": record.label,
+                        "command": record.command,
+                        "pid": record.pid,
+                        "running": running,
+                        "elapsed": max(0, int(_time.time() - record.started_at)),
+                        "log": tail_log_file(record.log_path, max_lines=12)
+                        if running and record.log_path
+                        else "",
+                    }
+                )
+        except Exception:
+            logger.debug("monitor: processes unavailable", exc_info=True)
+        try:
+            from core.mcp.progress import get_mcp_progress
+
+            rows["mcp"] = get_mcp_progress().snapshot(
+                profile=profile, conversation_id=conversation_id
+            )
+        except Exception:
+            logger.debug("monitor: mcp progress unavailable", exc_info=True)
+        await _agents_send(ws, lock, {"type": "monitor", "op": "list", "rows": rows})
+        return
+
+    if op == "stop":
+        kind = str(payload.get("kind") or "").strip().lower()
+        ident = str(payload.get("id") or "").strip()
+        try:
+            if not ident:
+                raise ValueError("Не указан идентификатор")
+            if kind == "subagent":
+                manager = getattr(agent, "subagents", None)
+                if manager is None or not hasattr(manager, "terminate"):
+                    raise ValueError("Субагенты недоступны")
+                stopped = await manager.terminate(ident)
+                text = "Агент остановлен" if stopped else "Агент уже завершён или не найден"
+            elif kind == "task":
+                from core.runtime.agent_tasks import get_agent_task_registry
+
+                text = await get_agent_task_registry().stop(ident)
+            elif kind == "process":
+                from core.runtime.background_process import get_background_process_registry
+
+                record = await get_background_process_registry(profile).stop(ident)
+                text = "Процесс остановлен" if record else "Процесс не найден"
+            else:
+                raise ValueError("Неизвестный тип активности")
+        except Exception as exc:
+            await _agents_send(
+                ws,
+                lock,
+                {"type": "monitor", "op": "stop", "ok": False, "text": _agent_error(exc)},
+            )
+            return
+        await _agents_send(ws, lock, {"type": "monitor", "op": "stop", "ok": True, "text": text})
+        return
+
+
+async def _handle_search(
+    ws: WebSocket,
+    profile: str,
+    payload: dict,
+    *,
+    lock: asyncio.Lock,
+) -> None:
+    """Web search settings over the voice socket: get / save."""
+    op = str(payload.get("op") or "").strip().lower()
+    from core.search.catalog import SEARCH_PROVIDERS
+    from core.search.config import SearchConfig
+    from core.search.engine import set_search_config
+    from core.search.setup_helpers import (
+        load_profile_search,
+        maybe_store_search_secret,
+        save_profile_search,
+    )
+
+    if op == "get":
+        config = load_profile_search(profile)
+        catalog = [
+            {
+                "key": spec.key,
+                "display_name": spec.display_name,
+                "description": spec.description,
+                "requires_config": spec.requires_config,
+                "config_prompts": dict(spec.config_prompts),
+                "defaults": dict(spec.defaults),
+                "secret_fields": list(spec.secret_fields),
+                "env_hints": dict(spec.env_hints),
+            }
+            for spec in SEARCH_PROVIDERS
+        ]
+        runtime = None
+        try:
+            from core.runtime.agent_sessions import get_agent_session
+
+            live = get_agent_session(profile)
+            engine = getattr(live, "search", None) if live is not None else None
+            engine_cfg = getattr(engine, "_config", None)
+            if engine_cfg is not None:
+                runtime = {"providers": engine_cfg.enabled_providers()}
+        except Exception:
+            runtime = None
+        await _agents_send(
+            ws,
+            lock,
+            {
+                "type": "search",
+                "op": "info",
+                "config": config,
+                "catalog": catalog,
+                "runtime": runtime,
+            },
+        )
+        return
+    if op == "save":
+        raw = payload.get("config") if isinstance(payload.get("config"), dict) else {}
+        try:
+            cfg = SearchConfig.from_dict(raw)
+            if not cfg.enabled_providers():
+                raise ValueError("Выберите поисковую систему")
+            if cfg.searxng.get("enabled") and not str(cfg.searxng.get("base_url") or "").strip():
+                raise ValueError("Укажите адрес SearXNG")
+            fire = dict(cfg.firecrawl or {})
+            key = str(fire.get("api_key") or "").strip()
+            if fire.get("enabled") and key and not key.startswith("${"):
+                fire["api_key"] = maybe_store_search_secret(
+                    "FIRECRAWL_API_KEY", key, profile=profile
+                )
+                cfg.firecrawl = fire
+            save_profile_search(profile, cfg.to_profile_dict())
+            set_search_config(cfg)
+            # Инструмент web_search берёт движок из живого агента, а он кеширует
+            # провайдеров при создании. Обновляем и его, иначе поиск продолжит
+            # ходить в прежний провайдер до перезапуска шлюза.
+            try:
+                from core.runtime.agent_sessions import get_agent_session
+                from core.search.engine import SearchEngine
+
+                live = get_agent_session(profile)
+                if live is not None:
+                    live.search = SearchEngine(cfg)
+            except Exception:
+                logger.debug("search: could not refresh the live engine", exc_info=True)
+        except Exception as exc:
+            await _agents_send(
+                ws,
+                lock,
+                {"type": "search", "op": "save", "ok": False, "text": _agent_error(exc)},
+            )
+            return
+        await _agents_send(
+            ws,
+            lock,
+            {"type": "search", "op": "save", "ok": True, "config": cfg.to_profile_dict()},
+        )
+        return
 
 
 async def _handle_agents(

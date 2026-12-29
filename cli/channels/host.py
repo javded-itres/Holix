@@ -65,6 +65,26 @@ class ChannelHost:
         self._lines: list[str] = []
         self.files: list[str] = []
         self._run_cancel: asyncio.Event | None = None
+        self._advice_sink: Any = None
+        self._bind_advice()
+
+    def _bind_advice(self) -> None:
+        from core.attention.deliver import format_advice, register_advice_sink
+
+        if self._advice_sink is None:
+
+            async def _push(episode: dict[str, Any]) -> None:
+                if str(episode.get("profile") or "") != self.profile:
+                    return
+                if str(episode.get("conversation_id") or "") != self.conversation_id:
+                    return
+                await self.channel.send(
+                    self.peer_id,
+                    ChannelReply(text=format_advice(episode)[:3900]),
+                )
+
+            self._advice_sink = _push
+        register_advice_sink(self.profile, self.conversation_id, self._advice_sink)
 
     def _conversation_id(self) -> str:
         base = f"ch_{self.channel.name}_{self.profile}_{self.peer_id}"
@@ -139,6 +159,7 @@ class ChannelHost:
         self._serial += 1
         self.conversation_id = self._conversation_id()
         self.agent = None
+        self._bind_advice()
         self.transcript_write("new session")
 
     def _show_sessions_list(self) -> None:
@@ -158,6 +179,7 @@ class ChannelHost:
         self.profile = new_profile
         self.agent = None
         self.conversation_id = self._conversation_id()
+        self._bind_advice()
         self.transcript_write(f"profile {new_profile}")
 
     def _search_memory(self, query: str) -> None:
@@ -186,6 +208,19 @@ class ChannelHost:
         normalized = normalize_slash_input(text)
         if is_stop_command(text) or is_stop_command(normalized):
             self._action_stop_all()
+            return self.take_reply()
+        if normalized.lower().startswith("/advice"):
+            from core.attention.deliver import try_advice_command
+
+            agent = self.agent
+            if "accept" in normalized.lower() and agent is None:
+                try:
+                    agent = await self._ensure_agent()
+                except Exception:
+                    agent = self.agent
+            note = await try_advice_command(self.profile, normalized, agent=agent)
+            if note:
+                self.transcript_write(note)
             return self.take_reply()
         if is_slash_command(normalized) or normalized.startswith("/"):
             await AgentCommands(self).handle(normalized)

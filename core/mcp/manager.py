@@ -344,11 +344,17 @@ class MCPManager:
                 )
         return adapters
 
-    async def call_tool(self, server_name: str, tool_name: str, arguments: dict[str, Any]) -> Any:
+    async def call_tool(
+        self,
+        server_name: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+        progress_callback: Any | None = None,
+    ) -> Any:
         session = self._sessions.get(server_name)
         if not session:
             raise RuntimeError(f"MCP server not connected: {server_name}")
-        result = await session.call_tool(tool_name, arguments or {})
+        result = await self._invoke(session, tool_name, arguments or {}, progress_callback)
 
         # Some MCP SDKs / servers return structured error results
         is_error = getattr(result, "isError", False) or (
@@ -369,6 +375,35 @@ class MCPManager:
             # Structured error without content
             raise RuntimeError(str(result))
         return result
+
+    async def _invoke(
+        self,
+        session: Any,
+        tool_name: str,
+        arguments: dict[str, Any],
+        progress_callback: Any | None,
+    ) -> Any:
+        import inspect
+
+        if progress_callback is None:
+            return await session.call_tool(tool_name, arguments)
+
+        def _forward(*args: Any, **kwargs: Any) -> None:
+            progress = kwargs.get("progress", args[0] if args else 0)
+            total = kwargs.get("total", args[1] if len(args) > 1 else None)
+            message = kwargs.get("message", args[2] if len(args) > 2 else "")
+            try:
+                progress_callback(progress, total, message)
+            except Exception:
+                logger.debug("MCP progress callback failed", exc_info=True)
+
+        try:
+            params = inspect.signature(session.call_tool).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "progress_callback" in params:
+            return await session.call_tool(tool_name, arguments, progress_callback=_forward)
+        return await session.call_tool(tool_name, arguments)
 
     async def __aenter__(self):
         await self.connect_all()

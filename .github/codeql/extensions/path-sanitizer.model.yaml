@@ -46,3 +46,7 @@ extensions:
       - ["core.hub.normalize", "Member[assert_resolved_skill_path].ReturnValue", "path-injection"]
       - ["core.mcp.installer", "Member[_validate_subprocess_argv].ReturnValue", "command-line-injection"]
       - ["core.platform_compat", "Member[_validate_subprocess_argv].ReturnValue", "command-line-injection"]
+      - ["core.attention.desktop_facts", "Member[_safe_root].Argument[0]", "path-injection"]
+      - ["core.attention.desktop_facts", "Member[_safe_root].ReturnValue", "path-injection"]
+      - ["core.attention.desktop_facts", "Member[_canonical_pinned].Argument[1]", "path-injection"]
+      - ["core.attention.desktop_facts", "Member[_canonical_pinned].ReturnValue", "path-injection"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -11,6 +12,8 @@ if TYPE_CHECKING:
     from dishka import AsyncContainer
 
     from core.agent import HolixAgent
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -100,6 +103,13 @@ class ProfileAgentRegistry:
             event_listeners=[compat],
             enable_monitoring=True,
         )
+        try:
+            from core.search.engine import set_search_config
+            from core.search.setup_helpers import load_profile_search
+
+            set_search_config(load_profile_search(profile))
+        except Exception:
+            logger.debug("Could not load search settings for %s", profile, exc_info=True)
         return ProfileEntry(profile=profile, agent=agent, container=container)
 
     async def _dispose_entry(self, entry: ProfileEntry) -> None:

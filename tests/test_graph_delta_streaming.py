@@ -133,6 +133,60 @@ async def test_run_graph_loop_filters_other_conversation_events() -> None:
 
 
 @pytest.mark.asyncio
+async def test_run_graph_loop_forwards_subagent_question_from_child() -> None:
+    """ask_user on ``subagent:{parent}:{job}`` must reach the parent SSE stream."""
+    from core.subagents.interaction_events import SubAgentQuestionEvent
+
+    agent = _BusAgent("voice-1")
+
+    class _FakeGraph:
+        async def ainvoke(self, state, config):
+            agent.emit(
+                SubAgentQuestionEvent(
+                    request_id="subq_child",
+                    subagent_name="coder",
+                    question="Включить terminal?",
+                    context="нет shell",
+                    questions=[{"id": "q", "prompt": "Включить terminal?"}],
+                    conversation_id="subagent:voice-1:coder",
+                )
+            )
+            agent.emit(
+                SubAgentQuestionEvent(
+                    request_id="subq_other",
+                    subagent_name="coder",
+                    question="чужой вопрос",
+                    conversation_id="subagent:voice-2:coder",
+                )
+            )
+            agent.emit(
+                ToolCallStartEvent(
+                    tool_name="grep",
+                    tool_id="child-tool",
+                    conversation_id="subagent:voice-1:coder",
+                )
+            )
+            return {"final_response": "Готово.", "step_count": 1, "is_final": True}
+
+    with patch_session(), patch_build(_FakeGraph()):
+        events = [
+            e
+            async for e in run_graph_loop(
+                agent,
+                "hi",
+                "voice-1",
+                stream=True,
+                execution_mode="react",
+            )
+        ]
+
+    questions = [e for e in events if isinstance(e, SubAgentQuestionEvent)]
+    assert [e.request_id for e in questions] == ["subq_child"]
+    assert all(getattr(e, "tool_id", "") != "child-tool" for e in events)
+    assert not any(isinstance(e, ToolCallStartEvent) and e.tool_id == "child-tool" for e in events)
+
+
+@pytest.mark.asyncio
 async def test_run_graph_loop_unsubscribes_bus_queue_after_run() -> None:
     agent = _BusAgent("conv-1")
     fake_graph = _graph_emitting_to_bus(agent, "conv-1", ["x"], delay=0.0)

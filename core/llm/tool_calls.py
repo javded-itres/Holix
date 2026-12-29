@@ -8,11 +8,14 @@ Holix only executes structured calls — recover them here.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import uuid
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 LEAKED_TOOL_NUDGE = (
     "STOP. You printed a textual <tool_call> block. That is not executed. "
@@ -560,3 +563,169 @@ def _make_call(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
             "arguments": json.dumps(payload, ensure_ascii=False),
         },
     }
+
+
+def schema_tool_names(schemas: list[Any] | None) -> set[str]:
+    """Registered tool names from OpenAI-style tool schemas."""
+    names: set[str] = set()
+    for item in schemas or []:
+        if not isinstance(item, dict):
+            continue
+        function = item.get("function")
+        if not isinstance(function, dict):
+            continue
+        name = function.get("name")
+        if isinstance(name, str) and name:
+            names.add(name)
+    return names
+
+
+def _json_objects(raw: Any) -> list[dict[str, Any]]:
+    """Every JSON object in ``raw``. A second value after the first is kept."""
+    if isinstance(raw, dict):
+        return [raw]
+    if not isinstance(raw, str):
+        return []
+    text = raw.strip()
+    if not text:
+        return []
+    decoder = json.JSONDecoder()
+    index = 0
+    found: list[dict[str, Any]] = []
+    length = len(text)
+    while index < length:
+        while index < length and text[index].isspace():
+            index += 1
+        if index >= length:
+            break
+        try:
+            value, end = decoder.raw_decode(text, index)
+        except json.JSONDecodeError:
+            break
+        if isinstance(value, dict):
+            found.append(value)
+        elif not found:
+            return []
+        index = end
+    return found
+
+
+def first_tool_argument_object(raw: Any) -> dict[str, Any] | None:
+    """First JSON object in a tool-arguments payload, if one can be read."""
+    objects = _json_objects(raw)
+    return objects[0] if objects else None
+
+
+def canonical_tool_arguments(raw: Any) -> str:
+    """One JSON object. Concatenated values keep the first object only.
+
+    Providers such as llama.cpp reject ``{"a":1}{}`` with
+    ``unexpected '{'; expected end of input``. A single already-valid object
+    is returned unchanged.
+    """
+    if isinstance(raw, dict):
+        return json.dumps(raw, ensure_ascii=False)
+    if not isinstance(raw, str):
+        return "{}"
+    text = raw.strip()
+    if not text:
+        return "{}"
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        objects = _json_objects(text)
+        if not objects:
+            return "{}"
+        return json.dumps(objects[0], ensure_ascii=False)
+    if isinstance(parsed, dict):
+        return raw if raw == text else text
+    return "{}"
+
+
+def split_concatenated_tool_name(name: str, known: set[str]) -> list[str] | None:
+    """Split ``search_sessionslist_background_processes`` into known tool names.
+
+    The whole string wins when it is itself a registered tool. Parts are the
+    longest registered prefix at each step, and the split is kept only when
+    the name is fully consumed.
+    """
+    cleaned = (name or "").strip()
+    if not cleaned or cleaned in known or len(known) < 2:
+        return None
+    ordered = sorted((item for item in known if item), key=len, reverse=True)
+    rest = cleaned
+    parts: list[str] = []
+    while rest:
+        match = next((item for item in ordered if rest.startswith(item)), None)
+        if match is None:
+            return None
+        parts.append(match)
+        rest = rest[len(match) :]
+    if len(parts) < 2:
+        return None
+    return parts
+
+
+def _tool_call_with(
+    call: dict[str, Any], name: str, arguments: dict[str, Any], index: int
+) -> dict[str, Any]:
+    function = dict(call.get("function") or {})
+    function["name"] = name
+    function["arguments"] = json.dumps(arguments, ensure_ascii=False)
+    out = dict(call)
+    out["function"] = function
+    out["type"] = call.get("type") or "function"
+    if index == 0:
+        if not out.get("id"):
+            out["id"] = f"call_{uuid.uuid4().hex[:12]}"
+        return out
+    base = str(call.get("id") or "call")
+    out["id"] = f"{base}_{index}"
+    return out
+
+
+def _expand_tool_call(call: Any, known: set[str]) -> list[Any]:
+    if not isinstance(call, dict):
+        return [call]
+    function = call.get("function")
+    if not isinstance(function, dict):
+        return [call]
+    name = str(function.get("name") or "")
+    raw = function.get("arguments")
+    objects = _json_objects(raw)
+    parts = split_concatenated_tool_name(name, known)
+    if parts and len(parts) == len(objects) and len(objects) >= 2:
+        logger.info("Split glued tool call %s into %s", name, ", ".join(parts))
+        return [
+            _tool_call_with(call, part, obj, index)
+            for index, (part, obj) in enumerate(zip(parts, objects))
+        ]
+    clean = canonical_tool_arguments(raw)
+    if clean == raw:
+        return [call]
+    function = dict(function)
+    function["arguments"] = clean
+    copied = dict(call)
+    copied["function"] = function
+    return [copied]
+
+
+def normalize_model_tool_calls(
+    calls: list[Any],
+    known_names: set[str] | None = None,
+) -> list[Any]:
+    """Repair a model tool-call list before it is stored or executed.
+
+    A glued name is expanded into one call per JSON object when both sides
+    have the same count. Otherwise the arguments string is reduced to a
+    single JSON object so the next completion does not fail to parse.
+    """
+    known = set(known_names or ())
+    expanded: list[Any] = []
+    changed = False
+    for call in calls:
+        pieces = _expand_tool_call(call, known)
+        if pieces != [call]:
+            changed = True
+        expanded.extend(pieces)
+    return expanded if changed else calls

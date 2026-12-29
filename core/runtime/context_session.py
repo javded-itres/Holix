@@ -37,6 +37,8 @@ async def _idle_compress(
     agent: Any,
     conversation_id: str,
     messages: list[dict[str, Any]],
+    *,
+    extra_tokens: int = 0,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Summarize a warning-band session that has been idle, before the next turn."""
     from core.runtime.session import IDLE_COMPRESS_AFTER_S, message_age_seconds
@@ -48,7 +50,12 @@ async def _idle_compress(
     if age is None or age < IDLE_COMPRESS_AFTER_S or len(messages) < 4:
         return messages, False
     _touch_activity(agent, conversation_id)
-    usage = cm.get_usage(messages, conversation_id=conversation_id, include_system_reserve=True)
+    usage = cm.get_usage(
+        messages,
+        conversation_id=conversation_id,
+        include_system_reserve=True,
+        extra_tokens=extra_tokens,
+    )
     if float(usage.get("percent") or 0) < float(cm.warning_threshold) * 100:
         return messages, False
     compressed, was_compressed = await cm.compress_context(messages)
@@ -65,6 +72,8 @@ async def compress_session_if_needed(
     agent: Any,
     conversation_id: str,
     messages: list[dict[str, Any]],
+    *,
+    extra_tokens: int = 0,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Compress in-memory messages when over threshold and persist to DB."""
     cm = getattr(agent, "context_manager", None)
@@ -76,10 +85,13 @@ async def compress_session_if_needed(
     profile = profile_name_from_agent(agent)
     messages = inject_soul_into_messages(messages, profile)
 
-    messages, idle_compressed = await _idle_compress(agent, conversation_id, messages)
+    messages, idle_compressed = await _idle_compress(
+        agent, conversation_id, messages, extra_tokens=extra_tokens
+    )
     compressed, was_compressed = await cm.auto_compress_if_needed(
         messages,
         conversation_id=conversation_id,
+        extra_tokens=extra_tokens,
     )
     was_compressed = was_compressed or idle_compressed
     if was_compressed:
