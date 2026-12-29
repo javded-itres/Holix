@@ -7,6 +7,7 @@ if the person accepts a tip that used it.
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -76,7 +77,6 @@ def note_desktop_facts(
     if locked:
         _observations.pop(name, None)
         return {"stored": False, "profile": name, "locked": True}
-    kept = [path for path in (paths or []) if _under_pin(name, path)][:8]
     current = _observations.setdefault(name, {"app": "", "title": "", "paths": []})
     if app.strip():
         current["app"] = app.strip()[:120]
@@ -85,8 +85,10 @@ def note_desktop_facts(
     now = time.time()
     known = {str(row.get("path") or "") for row in current["paths"] if isinstance(row, dict)}
     fresh: list[str] = []
-    for path in kept:
-        resolved = str(Path(path).expanduser().resolve())
+    for path in (paths or [])[:8]:
+        resolved = _canonical_pinned(name, path)
+        if not resolved:
+            continue
         current["paths"] = [
             row for row in current["paths"] if str(row.get("path") or "") != resolved
         ]
@@ -172,29 +174,33 @@ def _argument_path(arguments: dict[str, Any]) -> str:
     return ""
 
 
-def _under_pin(profile: str, raw: str) -> bool:
-    path = _safe_root(raw) if Path(raw).expanduser().is_dir() else ""
-    candidate = Path(raw).expanduser()
-    try:
-        resolved = candidate.resolve()
-    except OSError:
-        return False
-    if path:
-        return False
-    if not resolved.exists() and not resolved.parent.exists():
-        return False
+def _canonical_pinned(profile: str, raw: str) -> str:
+    """Resolved file path when it stays inside a pinned directory."""
+    from core.paths import PathTraversalError, realpath_under
+
+    text = (raw or "").strip()
+    if not text or "\x00" in text or _safe_root(text):
+        return ""
+    expanded = os.path.normpath(os.path.expanduser(text))
     for root in pinned_directories(profile):
-        try:
-            resolved.relative_to(root)
-            return True
-        except ValueError:
+        base = os.path.normpath(root)
+        if not base or (expanded != base and not expanded.startswith(base + os.sep)):
             continue
-    return False
+        relative = os.path.relpath(expanded, base)
+        if relative.startswith("..") or relative == ".":
+            continue
+        try:
+            resolved = realpath_under(base, relative)
+        except PathTraversalError:
+            continue
+        if resolved.is_file() or resolved.parent.is_dir():
+            return str(resolved)
+    return ""
 
 
 def _safe_root(raw: str) -> str:
     text = (raw or "").strip()
-    if not text:
+    if not text or "\x00" in text:
         return ""
     try:
         resolved = Path(text).expanduser().resolve()
