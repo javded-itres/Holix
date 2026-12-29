@@ -202,15 +202,16 @@ def _safe_root(raw: str) -> str:
     text = (raw or "").strip()
     if not text or "\x00" in text:
         return ""
-    try:
-        resolved = Path(text).expanduser().resolve()
-    except OSError:
+    resolved = os.path.normpath(os.path.expanduser(text))
+    if not os.path.isabs(resolved):
         return ""
-    if not resolved.is_dir():
-        return ""
-    home = Path.home().resolve()
-    blocked = {Path("/"), Path("/Users"), Path("/tmp"), Path("/private/tmp"), home}
+    home = os.path.normpath(os.path.expanduser("~"))
+    blocked = {"/", "/Users", "/tmp", "/private/tmp", home}
     broad = {"Downloads", "Desktop", "Documents", "Movies", "Music", "Pictures", "Library"}
-    if resolved in blocked or (resolved.parent == home and resolved.name in broad):
+    if resolved in blocked or (
+        os.path.dirname(resolved) == home and os.path.basename(resolved) in broad
+    ):
         return ""
-    return str(resolved)
+    if not os.path.isdir(resolved):
+        return ""
+    return resolved
