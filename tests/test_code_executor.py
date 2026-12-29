@@ -46,7 +46,20 @@ async def test_execute_python_try_except() -> None:
         "try:\n    1/0\nexcept ZeroDivisionError as e:\n    print(type(e).__name__)"
     )
     assert "ZeroDivisionError" in out
-    assert "Error: " not in out.split("STDOUT")[0] if "STDOUT" in out else "ZeroDivisionError" in out
+    assert (
+        "Error: " not in out.split("STDOUT")[0] if "STDOUT" in out else "ZeroDivisionError" in out
+    )
+
+
+@pytest.mark.asyncio
+async def test_execute_python_assignment_visible_in_generator() -> None:
+    """exec locals must be the same dict as globals, or `o` in a generator raises."""
+    tool = PythonExecutorTool()
+    out = await tool.execute(
+        "o = {'a': {'n': 1}}\nk2 = next(x for x in o if o[x].get('n'))\nprint(k2)"
+    )
+    assert "NameError" not in out
+    assert "a" in out
 
 
 @pytest.mark.asyncio

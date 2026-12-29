@@ -25,6 +25,9 @@ async def run_holix(
 
     ``state_overrides`` is merged into the graph initial state (resume confirmed plans).
     """
+    from core.attention.preview import begin_turn
+
+    begin_turn(user_input)
     cfg = getattr(agent, "config", None)
     mode = execution_mode or (cfg.execution_mode if cfg else "react")
     use_graph = getattr(agent, "_use_langgraph", True)

@@ -21,7 +21,7 @@ async def test_compress_session_does_not_persist_honesty_nudges() -> None:
     class _CM:
         last_summary = ""
 
-        async def auto_compress_if_needed(self, messages, conversation_id=None):
+        async def auto_compress_if_needed(self, messages, conversation_id=None, extra_tokens=0):
             return list(messages), True
 
         def invalidate_usage_cache(self, conversation_id):
@@ -90,7 +90,9 @@ async def test_idle_compress_runs_once_per_quiet_gap() -> None:
     class _CM:
         warning_threshold = 0.55
 
-        def get_usage(self, messages, conversation_id=None, include_system_reserve=False):
+        def get_usage(
+            self, messages, conversation_id=None, include_system_reserve=False, extra_tokens=0
+        ):
             return {"percent": 60.0}
 
         async def compress_context(self, messages):
@@ -125,7 +127,9 @@ async def test_idle_compress_skips_a_fresh_session() -> None:
     class _CM:
         warning_threshold = 0.55
 
-        def get_usage(self, messages, conversation_id=None, include_system_reserve=False):
+        def get_usage(
+            self, messages, conversation_id=None, include_system_reserve=False, extra_tokens=0
+        ):
             raise AssertionError("fresh session must not be measured for idle compress")
 
         async def compress_context(self, messages):

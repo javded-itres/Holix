@@ -361,9 +361,11 @@ class AgentCommands:
 
     async def _goal(self, h: Any, cmd: str) -> None:
         from core.runtime.session_goal import (
+            GoalTooLong,
             clear_goal,
             get_goal,
             pause_goal,
+            push_goal_steer,
             resume_goal,
             start_goal,
         )
@@ -387,13 +389,25 @@ class AgentCommands:
             clear_goal(profile, cid)
             h.transcript_write("goal cleared")
             return
+        if action == "steer":
+            note = parts[2] if len(parts) > 2 else ""
+            if not note:
+                h.transcript_write("[yellow]/goal steer <instruction>[/yellow]")
+                return
+            goal = push_goal_steer(profile, cid, note)
+            h.transcript_write("steering the goal" if goal else "no active goal")
+            return
         objective = parts[2] if len(parts) > 2 else ""
         if action == "start" and not objective:
             h.transcript_write("[yellow]/goal start <objective>[/yellow]")
             return
         if action != "start":
             objective = cmd.split(maxsplit=1)[1]
-        start_goal(profile, cid, objective)
+        try:
+            start_goal(profile, cid, objective)
+        except GoalTooLong as exc:
+            h.transcript_write(f"[yellow]{exc}[/yellow]")
+            return
         h.transcript_write(f"goal: {objective}")
 
     async def _pr(self, h: Any, cmd: str) -> None:
@@ -622,11 +636,35 @@ class AgentCommands:
         rows = log.search(cid, query, limit=limit) if query else log.tail(cid, limit=limit)
         h.transcript_write(format_trace_report(rows, conversation_id=cid))
 
+    def _budget_and_peers(self, h: Any) -> None:
+        profile = str(getattr(h, "profile", None) or "default")
+        cid = str(getattr(h, "conversation_id", None) or "default")
+        try:
+            from core.runtime.prompt_budget import format_prompt_budget
+
+            agent = getattr(h, "agent", None)
+            report = format_prompt_budget(profile, getattr(agent, "skills", None))
+            if report:
+                h.transcript_write(report)
+        except Exception:
+            pass
+        try:
+            import os
+
+            from core.runtime.session_presence import peer_warning, peers
+
+            others = peers(profile, cid, exclude=f"tui-{os.getpid()}")
+            if others:
+                h.transcript_write(f"[yellow]{peer_warning(others)}[/yellow]")
+        except Exception:
+            pass
+
     async def _status(self, h: Any) -> None:
         if hasattr(h, "action_status"):
             result = h.action_status()
             if asyncio.iscoroutine(result):
                 await result
+            self._budget_and_peers(h)
             return
         lang = host_locale(h)
         mode = h._execution_modes[h._execution_mode_index]
@@ -657,6 +695,7 @@ class AgentCommands:
         h.transcript_write(
             f"[dim]confirmations: auto_allow={thr}  non_interactive={non_interactive}{note}[/dim]"
         )
+        self._budget_and_peers(h)
 
     async def _metrics(self) -> None:
         h = self.host

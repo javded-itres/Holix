@@ -118,8 +118,11 @@ _COMMON_DANGEROUS: list[str] = [
     r"reboot",
     r"killall",
     r":\(\)\{ :\|:& \};:",
-    r"curl.*\|.*sh",
-    r"wget.*\|.*sh",
+    # Fetch-and-run: the shell must be the command a pipe feeds, not a
+    # substring elsewhere in the line. The old `curl.*\|.*sh` blocked
+    # `curl … | python3 …` whenever any later argument contained "sh"
+    # (a model named "DFlash2", `docker exec … sh -c`, …).
+    r"\b(?:curl|wget)\b.*?\|\s*(?:sudo\s+)?(?:/(?:usr/)?bin/)?\b(?:ba|da|z|k|a)?sh\b",
 ]
 
 _WINDOWS_DANGEROUS: list[str] = [
@@ -193,19 +196,27 @@ class CommandWhitelist:
                 return True, f"Blocked dangerous pattern: {pattern}"
         return False, None
 
-    def is_command_allowed(self, command: str) -> tuple[bool, str | None]:
+    def is_command_allowed(
+        self,
+        command: str,
+        *,
+        check_dangerous: bool = True,
+    ) -> tuple[bool, str | None]:
         """Check if a command is safe to execute.
 
         Compound shell commands (``&&``, ``|``, ``>``, etc.) are allowed when every
         extracted segment passes the same whitelist and dangerous-pattern rules.
+        ``check_dangerous=False`` skips the destructive-pattern guard only;
+        the allowlist is still enforced.
         """
         command_lower = command.lower().strip()
         if not command_lower:
             return False, "Empty command"
 
-        blocked, reason = self.blocks_dangerous_patterns(command)
-        if blocked:
-            return False, reason
+        if check_dangerous:
+            blocked, reason = self.blocks_dangerous_patterns(command)
+            if blocked:
+                return False, reason
 
         segments = iter_shell_command_segments(command)
         if not segments:

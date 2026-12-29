@@ -7,6 +7,38 @@ from typing import Any
 _API_MESSAGE_KEYS = frozenset({"role", "content", "name", "tool_calls", "tool_call_id"})
 
 
+def _sanitize_tool_call_arguments(tool_calls: list[Any]) -> list[Any]:
+    """Keep one JSON object per stored call.
+
+    History already has one tool result per call, so a glued name is left
+    intact. Only the arguments string is rewritten. Fresh model output is
+    split earlier, before it is saved.
+    """
+    from core.llm.tool_calls import canonical_tool_arguments
+
+    changed = False
+    sanitized: list[Any] = []
+    for call in tool_calls:
+        if not isinstance(call, dict):
+            sanitized.append(call)
+            continue
+        function = call.get("function")
+        if not isinstance(function, dict):
+            sanitized.append(call)
+            continue
+        clean = canonical_tool_arguments(function.get("arguments"))
+        if clean == function.get("arguments"):
+            sanitized.append(call)
+            continue
+        changed = True
+        updated = dict(function)
+        updated["arguments"] = clean
+        copied = dict(call)
+        copied["function"] = updated
+        sanitized.append(copied)
+    return sanitized if changed else tool_calls
+
+
 def _tool_call_ids(message: dict[str, Any]) -> set[str]:
     ids: set[str] = set()
     for tc in message.get("tool_calls") or []:
@@ -35,7 +67,7 @@ def _to_api_message(message: dict[str, Any]) -> dict[str, Any] | None:
 
     tool_calls = message.get("tool_calls")
     if tool_calls:
-        out["tool_calls"] = tool_calls
+        out["tool_calls"] = _sanitize_tool_call_arguments(tool_calls)
 
     tool_call_id = message.get("tool_call_id")
     if tool_call_id:
@@ -153,9 +185,7 @@ def prepare_conversation_for_llm(messages: list[dict[str, Any]]) -> list[dict[st
                 if pending_tool_ids:
                     deferred_notes.append(content)
                 else:
-                    prepared.append(
-                        {"role": "user", "content": f"[Context note]\n{content}"}
-                    )
+                    prepared.append({"role": "user", "content": f"[Context note]\n{content}"})
             continue
 
         if role == "assistant":

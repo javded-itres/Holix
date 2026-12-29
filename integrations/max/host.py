@@ -300,6 +300,9 @@ class MaxHost:
             chat_type=self._session.chat_type,
         )
         self._session.conversation_id = f"{base}_{int(time.time())}"
+        from core.attention.deliver import rebind_advice_sink
+
+        rebind_advice_sink(self._session)
         self._session.session_display_name = "new"
         self._session.pending_files.clear()
         self._session._transcript_store.clear()
@@ -338,6 +341,9 @@ class MaxHost:
             self.transcript_write("invalid session")
             return
         self._session.conversation_id = sessions[index - 1]["conversation_id"]
+        from core.attention.deliver import rebind_advice_sink
+
+        rebind_advice_sink(self._session)
         self._session.pending_files.clear()
         from core.session_models import restore_session_model
 

@@ -198,6 +198,7 @@ class HolixCodeApp(App):
         self._bind_agent_task_wake()
         self.run_worker(self._initialize_agent(), exclusive=True, group="agent_init")
         self.set_interval(2.0, self.sync_background_process_bar)
+        self.set_interval(5.0, self.sync_advice)
         self._restore_prompt_focus(delay=0.1, force=True)
 
     def on_click(self, event: events.Click) -> None:
@@ -215,6 +216,7 @@ class HolixCodeApp(App):
             from cli.tui.session_lock import release_conversation
 
             release_conversation(locked)
+            self._drop_presence(locked)
             self._locked_conversation_id = ""
         listener = getattr(self, "_agent_task_listener", None)
         if listener is not None:
@@ -418,6 +420,58 @@ class HolixCodeApp(App):
     @on(CodeProcessBar.Pressed)
     def on_process_bar_pressed(self, event: CodeProcessBar.Pressed) -> None:
         self.open_background_process_viewer(process_id=event.process_id)
+
+    def sync_advice(self) -> None:
+        """Print a tip once, only after this screen is up. Reject stays out of the log."""
+        try:
+            from types import SimpleNamespace
+
+            from core.attention.collect import collect_episodes, open_book
+            from core.attention.deliver import format_advice
+            from core.gateway.sessions_store import SessionsStore
+        except Exception:
+            return
+        try:
+            book = open_book(self.profile)
+        except Exception:
+            return
+        if not book.enabled:
+            return
+        try:
+            sessions = list(SessionsStore().list(profile=self.profile, limit=100))
+        except Exception:
+            sessions = []
+        known = {str(getattr(row, "conversation_id", "") or "") for row in sessions}
+        if self.conversation_id not in known:
+            sessions.append(
+                SimpleNamespace(
+                    profile=self.profile,
+                    id=self.conversation_id,
+                    conversation_id=self.conversation_id,
+                    updated_at=time.time(),
+                )
+            )
+        try:
+            episodes = collect_episodes(self.profile, sessions, self.agent, book)
+        except Exception:
+            return
+        fresh = {str(item) for item in book.just_shown}
+        printed = getattr(self, "_advice_printed", None)
+        if printed is None:
+            printed = {
+                str(episode.get("id") or "")
+                for episode in episodes
+                if str(episode.get("id") or "") not in fresh
+            }
+            self._advice_printed = printed
+        for episode in episodes:
+            episode_id = str(episode.get("id") or "")
+            if not episode_id or episode_id in printed:
+                continue
+            if str(episode.get("profile") or "") != self.profile:
+                continue
+            self.transcript_write(format_advice(episode))
+            printed.add(episode_id)
 
     def sync_background_process_bar(self) -> None:
         """Top bar shows OS-alive background processes for this chat only."""
@@ -803,8 +857,42 @@ class HolixCodeApp(App):
             return False
         if previous and previous != conversation_id:
             release_conversation(previous)
+            self._drop_presence(previous)
         self._locked_conversation_id = conversation_id
+        self._warn_other_clients(conversation_id)
         return True
+
+    def _presence_id(self) -> str:
+        import os
+
+        return f"tui-{os.getpid()}"
+
+    def _drop_presence(self, conversation_id: str) -> None:
+        try:
+            from core.runtime.session_presence import drop
+
+            drop(
+                str(getattr(self, "profile", None) or "default"),
+                conversation_id,
+                self._presence_id(),
+            )
+        except Exception:
+            pass
+
+    def _warn_other_clients(self, conversation_id: str) -> None:
+        try:
+            from core.runtime.session_presence import peer_warning, touch
+
+            others = touch(
+                str(getattr(self, "profile", None) or "default"),
+                conversation_id,
+                self._presence_id(),
+                "tui",
+            )
+            if others:
+                self.transcript_write(f"[yellow]{peer_warning(others)}[/yellow]")
+        except Exception:
+            pass
 
     # --- Agent ---
 

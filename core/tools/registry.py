@@ -527,8 +527,19 @@ class ToolRegistry:
 
         try:
             args = json.loads(tool_call.function.arguments)
+            if not isinstance(args, dict):
+                raise json.JSONDecodeError(
+                    "tool arguments must be an object",
+                    str(tool_call.function.arguments or ""),
+                    0,
+                )
         except json.JSONDecodeError as e:
-            return f"Error: Invalid JSON arguments - {e}"
+            from core.llm.tool_calls import first_tool_argument_object
+
+            recovered = first_tool_argument_object(tool_call.function.arguments)
+            if recovered is None:
+                return f"Error: Invalid JSON arguments - {e}"
+            args = recovered
         args = infer_alias_action(tool_name, resolved, args)
 
         try:
@@ -637,6 +648,18 @@ class ToolRegistry:
                     )
                 return await tool.execute(**filter_execute_kwargs(tool.execute, args))
 
+            async def _reviewed() -> Any:
+                from core.attention.preview import consider_action
+
+                return await consider_action(
+                    profile=self._profile_name,
+                    conversation_id=conversation_id,
+                    tool_name=resolved,
+                    arguments=args if isinstance(args, dict) else {},
+                    execute=_call_tool,
+                    agent=getattr(self, "_host_agent", None),
+                )
+
             try:
                 cycle = self._cycle
                 if cycle is not None and getattr(cycle, "_tools", None):
@@ -648,10 +671,13 @@ class ToolRegistry:
                             arguments=args if isinstance(args, dict) else {},
                             agent=getattr(self, "_host_agent", None),
                         ),
-                        _call_tool,
+                        _reviewed,
                     )
                 else:
-                    result = await _call_tool()
+                    result = await _reviewed()
+                from core.attention.preview import remember_tool_result
+
+                remember_tool_result(self._profile_name, resolved, result)
                 return sanitize_paths_in_text(result) if isinstance(result, str) else result
             except Exception as e:
                 return sanitize_paths_in_text(f"Error executing {tool_name}: {str(e)}")

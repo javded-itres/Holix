@@ -119,6 +119,27 @@ def prepare_initial_state(
     return state
 
 
+def _bridge_event_visible(event: object, conversation_id: str, forwardable: tuple) -> bool:
+    """True when a bus event belongs on this dialogue's SSE stream.
+
+    Tool deltas stay on their own conversation. A sub-agent question is the
+    exception: the job runs as ``subagent:{parent}:{name}``, and the person
+    is looking at ``parent``.
+    """
+    if not isinstance(event, forwardable):
+        return False
+    cid = str(getattr(event, "conversation_id", "") or "").strip()
+    parent = (conversation_id or "").strip()
+    if cid == parent:
+        return True
+    from core.subagents.fork import parent_from_child_conversation_id
+    from core.subagents.interaction_events import SubAgentQuestionEvent
+
+    if not isinstance(event, SubAgentQuestionEvent):
+        return False
+    return parent_from_child_conversation_id(cid) == parent
+
+
 async def _stream_graph_with_bus_bridge(
     compiled_graph,
     initial_state: dict,
@@ -146,8 +167,16 @@ async def _stream_graph_with_bus_bridge(
         ToolCallResultEvent,
         ToolCallStartEvent,
     )
+    from core.subagents.interaction_events import SubAgentQuestionEvent
 
-    forwardable = (AssistantDeltaEvent, ToolCallStartEvent, ToolCallResultEvent)
+    # A sub-agent ask_user is emitted on the child cid ``subagent:{parent}:{job}``.
+    # The open dialogue is the parent, so that question has to cross the bridge.
+    forwardable = (
+        AssistantDeltaEvent,
+        ToolCallStartEvent,
+        ToolCallResultEvent,
+        SubAgentQuestionEvent,
+    )
 
     ainvoke_task = asyncio.create_task(compiled_graph.ainvoke(initial_state, config))
     if not isinstance(bus_queue, asyncio.Queue):
@@ -164,11 +193,7 @@ async def _stream_graph_with_bus_bridge(
             if bus_get_task in done:
                 event = bus_get_task.result()
                 bus_get_task = asyncio.ensure_future(bus_queue.get())
-                if (
-                    event is not None
-                    and isinstance(event, forwardable)
-                    and getattr(event, "conversation_id", conversation_id) == conversation_id
-                ):
+                if event is not None and _bridge_event_visible(event, conversation_id, forwardable):
                     yield event
             if ainvoke_task in done:
                 break
@@ -179,10 +204,7 @@ async def _stream_graph_with_bus_bridge(
                 event = bus_queue.get_nowait()
             except asyncio.QueueEmpty:
                 break
-            if (
-                isinstance(event, forwardable)
-                and getattr(event, "conversation_id", conversation_id) == conversation_id
-            ):
+            if _bridge_event_visible(event, conversation_id, forwardable):
                 yield event
         result_holder["final_state"] = await ainvoke_task
     except asyncio.CancelledError:

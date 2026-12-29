@@ -13,6 +13,7 @@ from core.tools.terminal import (
     _communicate_with_cancel,
     _format_process_result,
     _spawn_kwargs,
+    dangerous_patterns_enabled,
 )
 from core.workspace import sanitize_paths_in_text
 
@@ -235,9 +236,10 @@ class SshExecTool(BaseTool):
         remote = (command or "").strip()
         if not remote:
             return "Error: command is empty."
-        blocked, reason = command_whitelist.blocks_dangerous_patterns(remote)
-        if blocked:
-            return f"Error: Command blocked by safety policy. {reason}"
+        if dangerous_patterns_enabled():
+            blocked, reason = command_whitelist.blocks_dangerous_patterns(remote)
+            if blocked:
+                return f"Error: Command blocked by safety policy. {reason}"
         # Remote profile paths are the other machine's files. The local
         # terminal guard still blocks ~/.holix on this host.
         from core.git.attribution import attribute_agent_commit

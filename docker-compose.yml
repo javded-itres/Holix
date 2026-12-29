@@ -75,6 +75,7 @@ x-holix-common: &holix-common
     HOLIX_ENABLE_TERMINAL_TOOL: ${HOLIX_ENABLE_TERMINAL_TOOL:-true}
     HOLIX_ENABLE_CODE_EXECUTOR: ${HOLIX_ENABLE_CODE_EXECUTOR:-false}
     HOLIX_TERMINAL_COMMAND_WHITELIST: ${HOLIX_TERMINAL_COMMAND_WHITELIST:-true}
+    HOLIX_TERMINAL_DANGEROUS_PATTERNS: ${HOLIX_TERMINAL_DANGEROUS_PATTERNS:-true}
     # Multi-user workspace jail
     HOLIX_WORKSPACE_JAIL: ${HOLIX_WORKSPACE_JAIL:-true}
     # Extensions: comma-separated pip specs or local paths inside container

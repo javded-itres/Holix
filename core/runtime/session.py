@@ -85,6 +85,21 @@ def conversation_history_limit(agent: Any | None = None) -> int | None:
     return value
 
 
+_REPLY_RESERVE_TOKENS = 512
+
+
+def _incoming_reserve(agent: Any, text: str) -> int:
+    """Tokens the next user message and a short reply will add."""
+    counter = getattr(getattr(agent, "context_manager", None), "token_counter", None)
+    try:
+        incoming = (
+            counter.count_text_tokens(text) if counter is not None else max(1, len(text) // 4)
+        )
+    except Exception:
+        incoming = max(1, len(text or "") // 4)
+    return int(incoming) + _REPLY_RESERVE_TOKENS
+
+
 async def prepare_session(
     agent: Any,
     user_input: str,
@@ -118,11 +133,15 @@ async def prepare_session(
         loop_input = expand_user_message_for_share_link(loop_input)
     except Exception:
         logger.warning("share-link expand failed", exc_info=True)
-    messages.append({"role": "user", "content": loop_input})
-    await agent.memory.save_message(conversation_id, "user", user_input)
-
     from core.runtime.context_session import compress_session_if_needed
 
-    messages, was_compressed = await compress_session_if_needed(agent, conversation_id, messages)
+    # Compact history before the new turn is stored, counting the incoming
+    # text (and a short reply reserve) so the first model call still fits.
+    extra = _incoming_reserve(agent, loop_input)
+    messages, was_compressed = await compress_session_if_needed(
+        agent, conversation_id, messages, extra_tokens=extra
+    )
+    messages.append({"role": "user", "content": loop_input})
+    await agent.memory.save_message(conversation_id, "user", user_input)
 
     return messages, was_compressed

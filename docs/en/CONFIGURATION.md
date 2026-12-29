@@ -137,6 +137,7 @@ Equivalent `.env` variables:
 |----------|---------|-------------|
 | `HOLIX_TERMINAL_COMMAND_WHITELIST` | `true` | Enforce whitelist for `run_terminal_command` |
 | `HOLIX_TERMINAL_WHITELIST_EXTRA` | empty | Comma-separated extra commands or prefixes |
+| `HOLIX_TERMINAL_DANGEROUS_PATTERNS` | `true` | Block destructive patterns (`rm -rf`, `curl \| sh`, …) in terminal, `ssh_exec`, and cron gates |
 
 Platform defaults are always included. See [SECURITY.md](SECURITY.md).
 

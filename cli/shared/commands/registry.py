@@ -23,7 +23,7 @@ _STATIC_SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/todos", "Session checklist"),
     ("/trace", "Session trajectory"),
     ("/permission", "OS sandbox preset"),
-    ("/goal", "Session goal: start | pause | resume | clear"),
+    ("/goal", "Session goal: start | steer | pause | resume | clear"),
     ("/pr", "Watch a pull request: bind | status | unbind"),
     ("/snapshot", "Workspace snapshots: list | revert | redo"),
     ("/worktree", "Session git worktree: bind | diff | leave"),

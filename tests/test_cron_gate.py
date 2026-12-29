@@ -46,6 +46,28 @@ async def test_gate_skip_on_failure() -> None:
 
 
 @pytest.mark.asyncio
+async def test_gate_blocks_dangerous_when_guard_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HOLIX_TERMINAL_DANGEROUS_PATTERNS", "true")
+    monkeypatch.setenv("TERMINAL_DANGEROUS_PATTERNS", "true")
+    decision = await evaluate_gate("echo reboot", cwd=None)
+    assert decision.skip
+    assert "gate blocked" in decision.reason
+
+
+@pytest.mark.asyncio
+async def test_gate_runs_when_guard_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HOLIX_TERMINAL_DANGEROUS_PATTERNS", "false")
+    monkeypatch.setenv("TERMINAL_DANGEROUS_PATTERNS", "false")
+    decision = await evaluate_gate("echo reboot", cwd=None)
+    assert not decision.skip
+    assert decision.output == "reboot"
+
+
+@pytest.mark.asyncio
 async def test_skipped_gate_does_not_start_the_agent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

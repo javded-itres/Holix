@@ -39,6 +39,14 @@ def _load_skills(host: Any) -> tuple[SkillsManager, str, Any]:
     return mgr, _agent_slot(host), config
 
 
+def _skill_token_mark(skill: dict[str, Any]) -> str:
+    from core.runtime.prompt_budget import SKILL_TOKEN_WARN, estimate_tokens
+
+    tokens = estimate_tokens(str(skill.get("content") or ""))
+    mark = " · over skill_view size" if tokens > SKILL_TOKEN_WARN else ""
+    return f"~{tokens} tok{mark}"
+
+
 def format_skills_message(
     host: Any,
     *,
@@ -72,7 +80,8 @@ def format_skills_message(
             desc = escape_html((skill.get("description") or "")[:72])
             src = skill.get("_source", "")
             tag = f" [{src}]" if src else ""
-            lines.append(f"• <code>{escape_html(name)}</code>{tag}")
+            cost = escape_html(_skill_token_mark(skill))
+            lines.append(f"• <code>{escape_html(name)}</code>{tag} <i>{cost}</i>")
             if desc:
                 lines.append(f"  <i>{desc}</i>")
 
@@ -111,7 +120,7 @@ def format_skills_message(
         src_s = f" [{src}]" if src else ""
         assigned = ", ".join(agents_for_skill(assigns, name))
         extra = f" → {assigned}" if assigned else ""
-        lines.append(f"  [cyan]{name}[/cyan]{src_s}{extra}")
+        lines.append(f"  [cyan]{name}[/cyan]{src_s}{extra} [dim]{_skill_token_mark(skill)}[/dim]")
         if desc:
             lines.append(f"    [dim]{desc}[/dim]")
 

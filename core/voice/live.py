@@ -306,6 +306,23 @@ class LiveVoiceSession:
         self.run_agent = (name or "").strip().lower()
         return self.run_agent
 
+    def _steer_active_goal(self, text: str) -> bool:
+        """A typed note during an active goal steers that turn instead of cancelling it."""
+        busy = self._turn is not None and not self._turn.done()
+        if not busy:
+            return False
+        profile = str(getattr(self.hooks, "profile", None) or "default")
+        try:
+            from core.runtime.session_goal import push_goal_steer, questions_blocked
+        except Exception:
+            return False
+        if not questions_blocked(profile, self.conversation_id):
+            return False
+        if push_goal_steer(profile, self.conversation_id, text) is None:
+            return False
+        asyncio.create_task(self._emit(VoiceEvent(type="trace", text="Подсказка к цели принята")))
+        return True
+
     def submit_text(
         self,
         text: str,
@@ -327,6 +344,8 @@ class LiveVoiceSession:
 
         if is_stop_command(cleaned):
             asyncio.create_task(self._barge(reset_detector=True))
+            return
+        if self._steer_active_goal(cleaned):
             return
         if mode:
             self.set_execution_mode(mode)
@@ -436,7 +455,7 @@ class LiveVoiceSession:
         items = [VoiceEvent(type="replay")]
         mode = ""
         for event in self._story:
-            if event.type in {"transcript", "agent", "media"}:
+            if event.type in {"transcript", "agent", "media", "ask"}:
                 items.append(event)
             elif event.type == "cue" and event.state == "mode" and event.text:
                 mode = event.text
@@ -464,7 +483,7 @@ class LiveVoiceSession:
             if not isinstance(row, dict):
                 continue
             kind = str(row.get("type") or "")
-            if kind not in {"transcript", "agent", "media"}:
+            if kind not in {"transcript", "agent", "media", "ask"}:
                 continue
             self._append_story(
                 VoiceEvent(
@@ -472,7 +491,9 @@ class LiveVoiceSession:
                     text=str(row.get("text") or ""),
                     final=bool(row.get("final")),
                     state=str(row.get("state") or ""),
+                    tool_id=str(row.get("id") or ""),
                     tool_name=str(row.get("name") or ""),
+                    tool_args=str(row.get("args") or ""),
                 )
             )
 
@@ -482,17 +503,19 @@ class LiveVoiceSession:
             return
         rows = []
         for event in self._story:
-            if event.type not in {"transcript", "agent", "media"}:
+            if event.type not in {"transcript", "agent", "media", "ask"}:
                 continue
-            rows.append(
-                {
-                    "type": event.type,
-                    "text": event.text,
-                    "final": event.final,
-                    "state": event.state,
-                    "name": event.tool_name,
-                }
-            )
+            row = {
+                "type": event.type,
+                "text": event.text,
+                "final": event.final,
+                "state": event.state,
+                "name": event.tool_name,
+            }
+            if event.type == "ask":
+                row["id"] = event.tool_id
+                row["args"] = event.tool_args
+            rows.append(row)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary = path.with_suffix(".tmp")
@@ -654,7 +677,10 @@ class LiveVoiceSession:
         bridge = getattr(getattr(agent, "subagents", None), "interactions", None)
         if bridge is None or not hasattr(bridge, "resolve_question"):
             return False
-        return bool(bridge.resolve_question(request_id, text))
+        answered = bool(bridge.resolve_question(request_id, text))
+        if answered:
+            self._finish_ask(request_id, text)
+        return answered
 
     def _watch_tools(self) -> None:
         agent = getattr(self.hooks, "_agent", None)
@@ -937,9 +963,49 @@ class LiveVoiceSession:
         if len(self._story) > 400:
             self._story = self._story[-400:]
 
+    def _finish_ask(self, request_id: str, answer: str) -> None:
+        """Keep the question in the transcript and record the reply on it."""
+        import json
+
+        request_id = (request_id or "").strip()
+        if not request_id:
+            return
+        with self._fanout:
+            for index, event in enumerate(self._story):
+                if event.type != "ask" or event.tool_id != request_id:
+                    continue
+                payload: dict = {}
+                try:
+                    parsed = json.loads(event.tool_args or "{}")
+                    if isinstance(parsed, dict):
+                        payload = parsed
+                except ValueError:
+                    payload = {}
+                payload["answer"] = answer
+                self._story[index] = VoiceEvent(
+                    type="ask",
+                    text=event.text,
+                    final=True,
+                    state="done",
+                    tool_id=event.tool_id,
+                    tool_name=event.tool_name or "ask_user",
+                    tool_args=json.dumps(payload, ensure_ascii=False),
+                )
+                break
+        self.save_story()
+
     def _remember(self, event: VoiceEvent) -> None:
         if event.type == "tool" and event.tool_id:
             self._tool_events[event.tool_id] = event
+            return
+        if event.type == "ask" and event.tool_id:
+            for index, previous in enumerate(self._story):
+                if previous.type == "ask" and previous.tool_id == event.tool_id:
+                    self._story[index] = event
+                    self.save_story()
+                    return
+            self._append_story(event)
+            self.save_story()
             return
         if event.type not in {"transcript", "agent", "media", "cue"}:
             return

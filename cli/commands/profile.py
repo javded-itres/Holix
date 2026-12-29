@@ -22,7 +22,13 @@ global_app = typer.Typer(help="Shared global settings inherited by profiles")
 jail_app = typer.Typer(help="Restrict agent file/terminal access to one directory")
 key_app = typer.Typer(help="Profile access keys (required to switch into protected profiles)")
 whitelist_app = typer.Typer(help="Terminal command whitelist for the active profile")
-crypto_app = typer.Typer(help="At-rest encryption for profile secrets (.env, memory); workspace stays plaintext")
+dangerous_app = typer.Typer(
+    help="Destructive-command pattern guard (rm -rf, curl | sh, …), independent of the whitelist"
+)
+whitelist_app.add_typer(dangerous_app, name="dangerous")
+crypto_app = typer.Typer(
+    help="At-rest encryption for profile secrets (.env, memory); workspace stays plaintext"
+)
 quota_app = typer.Typer(help="Workspace storage quota (platform-managed)")
 app.add_typer(global_app, name="global")
 app.add_typer(jail_app, name="jail")
@@ -68,9 +74,7 @@ def profile_delete(
     bindings = find_telegram_users_for_profile(profile)
     if bindings:
         uids = sorted({uid for _, uid in bindings})
-        print_info(
-            f"Telegram users mapped to '{profile}': {', '.join(str(u) for u in uids)}"
-        )
+        print_info(f"Telegram users mapped to '{profile}': {', '.join(str(u) for u in uids)}")
     if not yes:
         confirmed = typer.confirm(
             f"Delete profile '{profile}' and notify users in Telegram?",
@@ -90,9 +94,7 @@ def profile_delete(
         raise typer.Exit(1)
 
     if result.notified:
-        print_success(
-            f"Notified {len(result.notified)} user(s) in Telegram before deletion"
-        )
+        print_success(f"Notified {len(result.notified)} user(s) in Telegram before deletion")
     for uid, err in result.notify_failed:
         print_warning(f"Could not notify user {uid}: {err}")
 
@@ -228,7 +230,14 @@ def global_init(
 
         manager = ProfileManager()
         if manager.profile_exists(from_profile):
-            raw = yaml.safe_load((manager.get_profile_dir(from_profile) / "config.yaml").read_text(encoding="utf-8")) or {}
+            raw = (
+                yaml.safe_load(
+                    (manager.get_profile_dir(from_profile) / "config.yaml").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                or {}
+            )
             data = strip_profile_only_keys(raw)
         else:
             print_warning(f"Profile '{from_profile}' not found — using built-in defaults")
@@ -320,8 +329,7 @@ def key_rotate(
     unlock_profile(profile, access_key)
     print_success(f"Access key rotated for profile '{profile}'")
     print_panel(
-        f"[cyan]{access_key}[/cyan]\n\n"
-        "Save this key — it is shown only once.",
+        f"[cyan]{access_key}[/cyan]\n\nSave this key — it is shown only once.",
         title="New profile access key",
         border_style="yellow",
     )
@@ -531,6 +539,7 @@ def whitelist_list(ctx: typer.Context) -> None:
     from core.terminal_whitelist_config import (
         builtin_whitelist_commands,
         effective_whitelist_commands,
+        read_dangerous_patterns_enabled,
         read_whitelist_enabled,
         read_whitelist_extra,
     )
@@ -539,21 +548,26 @@ def whitelist_list(ctx: typer.Context) -> None:
 
     profile = _profile(ctx)
     enabled = read_whitelist_enabled(profile)
+    guard = read_dangerous_patterns_enabled(profile)
     extra = read_whitelist_extra(profile)
     builtin = builtin_whitelist_commands()
     effective = effective_whitelist_commands(profile)
     platform = "Windows" if IS_WINDOWS else "Unix"
 
     status = "[green]Enabled[/green]" if enabled else "[yellow]Disabled[/yellow]"
+    guard_status = "[green]Enabled[/green]" if guard else "[red]Disabled[/red]"
     extra_line = ", ".join(extra) if extra else "[dim]none[/dim]"
     body = (
         f"{status}\n"
+        f"[cyan]Dangerous patterns:[/cyan] {guard_status}\n"
         f"[cyan]Platform defaults ({platform}):[/cyan] {len(builtin)} commands\n"
         f"[cyan]Profile extras:[/cyan] {extra_line}\n"
         f"[cyan]Effective total:[/cyan] {len(effective)} commands\n\n"
         f"Env file: {profile_env_path(profile)}"
     )
-    print_panel(body, title=f"Terminal whitelist — {profile}", border_style="green" if enabled else "yellow")
+    print_panel(
+        body, title=f"Terminal whitelist — {profile}", border_style="green" if enabled else "yellow"
+    )
 
 
 @whitelist_app.command("enable")
@@ -588,6 +602,74 @@ def whitelist_disable(ctx: typer.Context) -> None:
     print_success(f"Terminal whitelist disabled for profile '{profile}'")
     print_info(f"Saved in: {profile_env_path(profile)}")
     print_info("Restart Holix TUI / CLI session for changes to apply")
+
+
+@dangerous_app.command("status")
+def dangerous_status(ctx: typer.Context) -> None:
+    """Show the destructive-command pattern guard for the active profile."""
+    from core.env_loader import profile_env_path
+    from core.terminal_whitelist_config import (
+        read_dangerous_patterns_enabled,
+        read_whitelist_enabled,
+    )
+
+    from cli.utils.rich_console import print_panel
+
+    profile = _profile(ctx)
+    guard = read_dangerous_patterns_enabled(profile)
+    whitelist = read_whitelist_enabled(profile)
+    status = "[green]Enabled[/green]" if guard else "[red]Disabled[/red]"
+    body = (
+        f"Dangerous patterns: {status}\n"
+        f"Whitelist: {'[green]Enabled[/green]' if whitelist else '[yellow]Disabled[/yellow]'}\n\n"
+        f"Env file: {profile_env_path(profile)}"
+    )
+    print_panel(body, title=f"Terminal guard — {profile}", border_style="green" if guard else "red")
+
+
+@dangerous_app.command("enable")
+def dangerous_enable(ctx: typer.Context) -> None:
+    """Enable destructive-command pattern blocking for the active profile."""
+    from core.env_loader import profile_env_path
+    from core.terminal_whitelist_config import (
+        read_dangerous_patterns_enabled,
+        set_dangerous_patterns_enabled,
+    )
+
+    profile = _profile(ctx)
+    if read_dangerous_patterns_enabled(profile):
+        print_info(f"Dangerous-command guard is already enabled for profile '{profile}'")
+        raise typer.Exit(0)
+
+    set_dangerous_patterns_enabled(profile, True)
+    print_success(f"Dangerous-command guard enabled for profile '{profile}'")
+    print_info(f"Saved in: {profile_env_path(profile)}")
+
+
+@dangerous_app.command("disable")
+def dangerous_disable(ctx: typer.Context) -> None:
+    """Disable destructive-command pattern blocking for the active profile.
+
+    Only for fully trusted hosts: with the whitelist also off, the agent can
+    run any shell command, including rm -rf and download-and-run installers.
+    """
+    from core.env_loader import profile_env_path
+    from core.terminal_whitelist_config import (
+        read_dangerous_patterns_enabled,
+        read_whitelist_enabled,
+        set_dangerous_patterns_enabled,
+    )
+
+    profile = _profile(ctx)
+    if not read_dangerous_patterns_enabled(profile):
+        print_info(f"Dangerous-command guard is already disabled for profile '{profile}'")
+        raise typer.Exit(0)
+
+    set_dangerous_patterns_enabled(profile, False)
+    print_warning(f"Dangerous-command guard disabled for profile '{profile}'")
+    if not read_whitelist_enabled(profile):
+        print_warning("The terminal whitelist is also off — the agent now has an unfiltered shell.")
+    print_info(f"Saved in: {profile_env_path(profile)}")
 
 
 def _format_bytes(size: int) -> str:
@@ -768,11 +850,7 @@ def crypto_seal(
     active = _profile(ctx)
 
     if all_profiles:
-        targets = [
-            name
-            for name in manager.list_profiles()
-            if is_profile_encryption_enabled(name)
-        ]
+        targets = [name for name in manager.list_profiles() if is_profile_encryption_enabled(name)]
     else:
         if not is_profile_encryption_enabled(active):
             print_error(f"Profile '{active}' is not encrypted. Run: holix profile crypto enable")
@@ -915,7 +993,9 @@ def crypto_unlock(
         print_error(str(exc))
         raise typer.Exit(1) from exc
     print_success(f"Profile '{profile}' unlocked for this process")
-    print_info("Workspace files are stored as plaintext (legacy encrypted files are decrypted on unlock)")
+    print_info(
+        "Workspace files are stored as plaintext (legacy encrypted files are decrypted on unlock)"
+    )
 
 
 @crypto_app.command("decrypt-workspace")
@@ -984,7 +1064,9 @@ def crypto_decrypt_workspace(
             raise typer.Exit(1)
 
         if total:
-            print_success(f"Done: {total} workspace file(s) decrypted across {len(summary.migrated)} profile(s)")
+            print_success(
+                f"Done: {total} workspace file(s) decrypted across {len(summary.migrated)} profile(s)"
+            )
         else:
             print_info("No encrypted workspace files found")
         raise typer.Exit(0)
@@ -1099,6 +1181,5 @@ def quota_set(
     limits = set_profile_tariff(profile, tariff, updated_by="cli-admin")
     print_success(f"Tariff set to '{limits.tariff_id}' for profile '{profile}'")
     print_info(
-        f"Limits: {_format_bytes(limits.workspace_max_bytes)}, "
-        f"{limits.workspace_max_files} files"
+        f"Limits: {_format_bytes(limits.workspace_max_bytes)}, {limits.workspace_max_files} files"
     )

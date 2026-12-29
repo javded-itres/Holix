@@ -11,7 +11,43 @@ from core.subagents.interaction_events import SubAgentQuestionEvent
 logger = logging.getLogger(__name__)
 
 
+def _register_max_advice(client: Any, session: Any) -> None:
+    """One sink for this MAX chat. A later session id reuses the same function."""
+    from core.attention.deliver import format_advice, register_advice_sink
+
+    from integrations.max.models import reply_kwargs_for_session
+
+    sink = getattr(session, "_advice_sink", None)
+    if sink is None:
+
+        async def _push(episode: dict[str, Any]) -> None:
+            if str(episode.get("profile") or "") != str(getattr(session, "profile", "") or ""):
+                return
+            if str(episode.get("conversation_id") or "") != str(
+                getattr(session, "conversation_id", "") or ""
+            ):
+                return
+            await client.send_message(
+                format_advice(episode)[:3900],
+                **reply_kwargs_for_session(
+                    user_id=int(getattr(session, "user_id", 0) or 0),
+                    reply_user_id=getattr(session, "reply_user_id", None),
+                    reply_chat_id=getattr(session, "reply_chat_id", None),
+                    chat_type=getattr(session, "chat_type", None),
+                ),
+            )
+
+        sink = _push
+        session._advice_sink = sink
+    register_advice_sink(
+        str(getattr(session, "profile", "") or ""),
+        str(getattr(session, "conversation_id", "") or ""),
+        sink,
+    )
+
+
 def attach_max_background_events(client: Any, session: Any) -> None:
+    _register_max_advice(client, session)
     agent = getattr(session, "agent", None)
     if agent is None or not getattr(agent, "events", None):
         return

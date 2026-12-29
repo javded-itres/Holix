@@ -83,6 +83,7 @@ class ChannelService:
                 agent_factory=self._factory,
             )
             self._hosts[key] = host
+        host._bind_advice()
         return host
 
     async def handle(self, channel: Channel, message: InboundMessage) -> ChannelReply:
