@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.1.28 — 2026-12-30
+
+### Fixed
+
+- **Video download** — a finished Hub video is fetched from `/v1/videos/{id}/content` on the provider base. A file URL on another host, including the OpenComfy LAN address, is no longer the first download.
+
 ## 1.1.27 — 2026-12-29
 
 ### Added

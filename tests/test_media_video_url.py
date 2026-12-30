@@ -152,3 +152,76 @@ async def test_video_poll_does_not_retry_client_errors(monkeypatch) -> None:
     )
     with pytest.raises(RuntimeError, match="HTTP 400"):
         await generate_video(provider, "a shore", http=_Bad(), duration_s=5)
+
+
+@pytest.mark.asyncio
+async def test_finished_video_is_read_from_the_hub_not_the_lan_url(monkeypatch) -> None:
+    import holix_media.providers as providers
+
+    monkeypatch.setattr(providers, "_POLL_INTERVAL_S", 0)
+    seen: list[str] = []
+
+    class _Hub:
+        async def post_json(self, url, *, headers, json, timeout=None):
+            return {"id": "video_abc", "status": "queued"}
+
+        async def get_json(self, url, *, headers, timeout=None):
+            return {
+                "id": "video_abc",
+                "status": "completed",
+                "url": "http://192.168.88.252:8788/v1/files/file_abc?exp=1&sig=secret",
+            }
+
+        async def get_bytes(self, url, *, headers=None, timeout=None):
+            seen.append(url)
+            assert "192.168.88.252" not in url
+            assert headers and headers.get("Authorization") == "Bearer test"
+            return b"x" * 80, "video/mp4"
+
+    provider = MediaProvider(
+        id="mikrollm",
+        kind="video",
+        type="openai_videos",
+        base_url="https://hub.mikrollm.ru/v1",
+        api_key_env="",
+        model="minimax-hailuo-02",
+        extra={"api_key": "test"},
+    )
+    blob = await generate_video(provider, "a shore", http=_Hub(), duration_s=5)
+    assert blob.data == b"x" * 80
+    assert seen == ["https://hub.mikrollm.ru/v1/videos/video_abc/content"]
+
+
+@pytest.mark.asyncio
+async def test_video_cdn_url_is_used_when_content_is_empty(monkeypatch) -> None:
+    import holix_media.providers as providers
+
+    monkeypatch.setattr(providers, "_POLL_INTERVAL_S", 0)
+    seen: list[str] = []
+
+    class _Cdn:
+        async def post_json(self, url, *, headers, json, timeout=None):
+            return {"id": "job1", "status": "queued"}
+
+        async def get_json(self, url, *, headers, timeout=None):
+            return {"id": "job1", "status": "completed", "url": "https://cdn.example/clip.mp4"}
+
+        async def get_bytes(self, url, *, headers=None, timeout=None):
+            seen.append(url)
+            if url.endswith("/content"):
+                return b"{}", "application/json"
+            return b"y" * 80, "video/mp4"
+
+    provider = MediaProvider(
+        id="openrouter",
+        kind="video",
+        type="openai_videos",
+        base_url="https://openrouter.ai/api/v1",
+        api_key_env="",
+        model="seedance",
+        extra={"api_key": "test"},
+    )
+    blob = await generate_video(provider, "a shore", http=_Cdn(), duration_s=5)
+    assert blob.data == b"y" * 80
+    assert seen[0].endswith("/videos/job1/content")
+    assert seen[1] == "https://cdn.example/clip.mp4"
