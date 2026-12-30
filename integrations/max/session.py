@@ -17,6 +17,8 @@ class MaxChatSession:
     user_id: int
     profile: str
     conversation_id: str
+    # This turn started from a voice note, so the reply is spoken too.
+    reply_with_voice: bool = False
     bot_profile: str = "default"
     profile_manual_override: bool = False
     reply_user_id: int | None = None

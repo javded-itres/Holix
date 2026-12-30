@@ -421,7 +421,7 @@ class HolixTelegramBot:
             )
 
         host = TelegramHost(bot, session, edit_interval_ms=settings.edit_interval_ms)
-        await host.handle_user_text(transcribed)
+        await host.handle_user_text(transcribed, reply_with_voice=True)
 
     async def _pass_message_gate(
         self,

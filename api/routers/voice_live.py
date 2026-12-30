@@ -35,6 +35,7 @@ class VoiceUploadBody(BaseModel):
 class VoiceSettingsBody(BaseModel):
     voice: str = ""
     show_chat: bool | None = None
+    voice_replies: bool | None = None
     model: str = ""
     api_key: str | None = None
 
@@ -210,6 +211,7 @@ async def write_voice_settings(
             name,
             voice=body.voice,
             show_chat=body.show_chat,
+            voice_replies=body.voice_replies,
             model=body.model,
             api_key=body.api_key,
         )

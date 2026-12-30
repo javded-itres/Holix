@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.1.29 — 2026-12-30
+
+### Added
+- **Messenger voice replies** — Telegram and MAX can speak the agent's answer before the text. A voice note from the user is answered with a voice note, then the text. The switch `voice_replies` (voice page, or `HOLIX_MESSENGER_VOICE_REPLIES`) speaks every reply, including plain text. In Studio workflows, a Voice node connected to the chat agent does the same when the request came from Telegram or MAX, and an inbound Telegram voice note is spoken even without that node.
+
 ## 1.1.28 — 2026-12-30
 
 ### Fixed

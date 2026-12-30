@@ -510,10 +510,11 @@ class MaxHost:
             caption=caption,
         )
 
-    async def handle_user_text(self, text: str) -> None:
+    async def handle_user_text(self, text: str, *, reply_with_voice: bool = False) -> None:
         message = text.strip()
         if not message:
             return
+        self._session.reply_with_voice = bool(reply_with_voice)
 
         from integrations.max.admin_broadcast import try_compose_admin_broadcast
 

@@ -558,6 +558,7 @@ class MaxLivePresenter:
             if original.strip():
                 self._final_delivered = True
             return
+        await self._maybe_send_voice(content)
         try:
             sent = await self.send_final_answer_split(content)
             if sent > 0:
@@ -571,6 +572,26 @@ class MaxLivePresenter:
                 logger.error("MAX final answer delivery sent 0 chunks")
         except Exception:
             logger.exception("MAX final answer delivery failed")
+
+    async def _maybe_send_voice(self, content: str) -> None:
+        """Voice note before the text.
+
+        A voice note from the user is answered in voice. The profile switch
+        speaks every reply, including plain text.
+        """
+        from core.voice.messenger_reply import voice_replies_enabled
+
+        profile = str(getattr(self.session, "profile", "") or "")
+        inbound = bool(getattr(self.session, "reply_with_voice", False))
+        if not inbound and not voice_replies_enabled(profile):
+            return
+        try:
+            from integrations.messenger.voice_out import send_max_voice
+
+            target = self._reply_kwargs()
+            await send_max_voice(self._client, content, profile=profile, **target)
+        except Exception:
+            logger.exception("MAX voice reply failed")
 
     async def send_final_answer_split(self, content: str) -> int:
         if not content or not content.strip():
