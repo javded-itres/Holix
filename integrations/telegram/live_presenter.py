@@ -474,6 +474,7 @@ class TelegramLivePresenter:
                 # The reply was only the hidden model list. Do not send an error.
                 self._final_delivered = True
             return
+        await self._maybe_send_voice(content)
         try:
             sent = await self.send_final_answer_split(content)
             if sent > 0:
@@ -482,6 +483,30 @@ class TelegramLivePresenter:
             self._final_delivered = True
         except Exception:
             logger.exception("Telegram final answer delivery failed")
+
+    async def _maybe_send_voice(self, content: str) -> None:
+        """Voice note before the text.
+
+        A voice note from the user is answered in voice. The profile switch
+        speaks every reply, including plain text.
+        """
+        from core.voice.messenger_reply import voice_replies_enabled
+
+        profile = str(getattr(self.session, "profile", "") or "")
+        inbound = bool(getattr(self.session, "reply_with_voice", False))
+        if not inbound and not voice_replies_enabled(profile):
+            return
+        try:
+            from integrations.messenger.voice_out import send_telegram_voice
+
+            await send_telegram_voice(
+                self._bot,
+                int(self.session.chat_id),
+                content,
+                profile=profile,
+            )
+        except Exception:
+            logger.exception("Telegram voice reply failed")
 
     async def send_final_answer_split(self, content: str) -> int:
         """Send a (potentially long) final assistant response as 1+ messages.

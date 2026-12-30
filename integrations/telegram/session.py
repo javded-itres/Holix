@@ -19,6 +19,8 @@ class ChatSession:
     user_id: int
     profile: str
     conversation_id: str
+    # This turn started from a voice note, so the reply is spoken too.
+    reply_with_voice: bool = False
     bot_profile: str = "default"
     execution_modes: list[str] = field(
         default_factory=lambda: ["react", "plan_and_execute", "hybrid", "auto"]

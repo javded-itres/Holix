@@ -96,9 +96,11 @@ def dialogue_settings(profile: str) -> dict[str, Any]:
         voice = normalize_voice(settings.voice_tts_voice) or "xenia"
     show = stored.get("show_chat")
     catalog = _catalog(profile)
+    replies = stored.get("voice_replies")
     return {
         "voice": voice,
         "show_chat": False if show is None else bool(show),
+        "voice_replies": False if replies is None else bool(replies),
         "voices": [{"id": name, "label": label} for name, label in VOICES],
         "model": catalog["model"],
         "models": catalog["models"],
@@ -111,6 +113,7 @@ def save_dialogue_settings(
     *,
     voice: str = "",
     show_chat: bool | None = None,
+    voice_replies: bool | None = None,
     model: str = "",
     api_key: str | None = None,
 ) -> dict[str, Any]:
@@ -124,10 +127,16 @@ def save_dialogue_settings(
     if model.strip():
         _save_model(profile, model)
     visible = current["show_chat"] if show_chat is None else bool(show_chat)
+    replies = current["voice_replies"] if voice_replies is None else bool(voice_replies)
     stored_key = current["api_key"] if api_key is None else str(api_key).strip()
     save_extension_settings(
         profile or "default",
         _EXTENSION,
-        {"voice": chosen, "show_chat": visible, "api_key": stored_key},
+        {
+            "voice": chosen,
+            "show_chat": visible,
+            "voice_replies": replies,
+            "api_key": stored_key,
+        },
     )
     return dialogue_settings(profile)

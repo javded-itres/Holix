@@ -523,6 +523,20 @@ class HelixMaxBot:
         incoming_mid = message_mid_from_message(msg)
 
         if message_has_media(msg):
+            from integrations.max.file_handler import extract_media_attachments
+            from integrations.max.voice_in import only_audio
+
+            if only_audio(extract_media_attachments(msg)):
+                await self._handle_voice_message(
+                    client,
+                    uid,
+                    reply_user_id=reply_user_id,
+                    reply_chat_id=reply_chat_id,
+                    caption=text,
+                    message=msg,
+                    incoming_mid=incoming_mid,
+                )
+                return
             await self._handle_message_media(
                 client,
                 uid,
@@ -642,6 +656,63 @@ class HelixMaxBot:
             return
 
         await host.handle_user_text(text)
+
+    async def _handle_voice_message(
+        self,
+        client: MaxClient,
+        user_id: int,
+        *,
+        reply_user_id: int | None,
+        reply_chat_id: int | None,
+        caption: str,
+        message: dict,
+        incoming_mid: str | None,
+    ) -> None:
+        """Recognize a MAX voice note and answer it with a voice note."""
+        from config import settings as app_settings
+        from integrations.max.file_handler import extract_media_attachments
+        from integrations.max.voice_in import transcribe_max_audio
+
+        chat_type = chat_type_from_message(message)
+        reply = reply_kwargs_for_session(
+            user_id=user_id,
+            reply_user_id=reply_user_id,
+            reply_chat_id=reply_chat_id,
+            chat_type=chat_type,
+        )
+        if not app_settings.telegram_voice_enabled:
+            await client.send_message(
+                "Распознавание голоса отключено. Установите HOLIX_TELEGRAM_VOICE_ENABLED=true.",
+                **reply,
+            )
+            return
+        session = await self._get_session(
+            user_id,
+            reply_user_id=reply_user_id,
+            reply_chat_id=reply_chat_id,
+            chat_type=chat_type,
+            client=client,
+        )
+        session.incoming_message_id = incoming_mid
+        try:
+            heard = await transcribe_max_audio(
+                client,
+                extract_media_attachments(message),
+                profile=session.profile,
+            )
+        except Exception as exc:
+            logger.exception("MAX voice transcription failed")
+            await client.send_message(f"Не удалось распознать голосовое: {exc}", **reply)
+            return
+        if not heard:
+            await client.send_message(
+                "Не удалось распознать речь. Попробуйте ещё раз.",
+                **reply,
+            )
+            return
+        body = heard if not caption else f"{caption}\n{heard}"
+        host = MaxHost(client, session)
+        await host.handle_user_text(body, reply_with_voice=True)
 
     async def _handle_message_media(
         self,

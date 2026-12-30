@@ -712,10 +712,12 @@ class TelegramHost:
         text: str,
         *,
         reply_to_message_id: int | None = None,
+        reply_with_voice: bool = False,
     ) -> None:
         message = text.strip()
         if not message:
             return
+        self._session.reply_with_voice = bool(reply_with_voice)
 
         from integrations.telegram.admin_broadcast import try_compose_admin_broadcast
 
