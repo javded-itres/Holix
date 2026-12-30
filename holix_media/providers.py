@@ -264,10 +264,10 @@ async def _openai_videos(
     data = await _call_until_ready(
         lambda: http.post_json(url, headers=headers, json=body, timeout=None)
     )
-    blob = await _blob_from_payload(data, http, headers=headers, kind="video")
+    job_id = str(data.get("id") or data.get("generation_id") or "").strip()
+    blob = await _video_blob(data, http, headers=headers, base=base, job_id=job_id)
     if blob is not None:
         return _with_generation(blob, seed=seed)
-    job_id = str(data.get("id") or data.get("generation_id") or "").strip()
     if not job_id:
         raise MediaProviderError(f"Video job id missing: {json.dumps(data)[:400]}")
     _raise_if_video_failed(data)
@@ -293,21 +293,11 @@ async def _openai_videos(
             continue
         last = status if isinstance(status, dict) else {"raw": status}
         _raise_if_video_failed(last)
-        blob = await _blob_from_payload(last, http, headers=headers, kind="video")
+        blob = await _video_blob(last, http, headers=headers, base=base, job_id=job_id)
         if blob is not None:
             return _with_generation(blob, seed=seed)
         state = str(last.get("status") or "").lower()
         if state in {"completed", "succeeded", "success"}:
-            content_url = _join_api(base, f"/videos/{job_id}/content")
-            try:
-                raw, mime = await http.get_bytes(content_url, headers=headers, timeout=None)
-            except Exception:
-                raw, mime = b"", ""
-            if raw and "json" not in (mime or "") and len(raw) > 64:
-                return _with_generation(
-                    MediaBlob(raw, mime or "video/mp4", _filename("mp4"), source_url=content_url),
-                    seed=seed,
-                )
             raise MediaProviderError(
                 f"Video job completed but no file URL: {json.dumps(last)[:400]}"
             )
@@ -373,12 +363,82 @@ async def _blob_from_payload(
     headers: dict[str, str],
     kind: str,
 ) -> MediaBlob | None:
+    inline = _blob_from_b64(data, kind=kind)
+    if inline is not None:
+        return inline
+    remote = _remote_media_url(data)
+    if not remote:
+        return None
+    return await _download_media(http, remote, headers, kind=kind)
+
+
+def _same_host(url: str, base: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return bool(host) and host == (urlparse(base).hostname or "").lower()
+
+
+async def _download_media(
+    http: HttpTransport,
+    remote: str,
+    headers: dict[str, str],
+    *,
+    kind: str,
+) -> MediaBlob:
+    raw, mime = await http.get_bytes(remote, headers=headers, timeout=None)
+    ext = "mp4" if kind == "video" else "png"
+    return MediaBlob(
+        raw,
+        mime or ("video/mp4" if kind == "video" else "image/png"),
+        _filename(ext),
+        source_url=remote,
+    )
+
+
+async def _video_blob(
+    data: dict[str, Any],
+    http: HttpTransport,
+    *,
+    headers: dict[str, str],
+    base: str,
+    job_id: str,
+) -> MediaBlob | None:
+    """Bytes for a video status payload.
+
+    OpenComfy puts a signed file URL on its own LAN origin. Production reaches
+    the Hub, so a finished job is read from ``{base}/videos/{id}/content``.
+    A URL on another host is only a fallback when that content route is empty.
+    """
+    inline = _blob_from_b64(data, kind="video")
+    if inline is not None:
+        return inline
+    remote = _remote_media_url(data)
+    if remote and _same_host(remote, base):
+        return await _download_media(http, remote, headers, kind="video")
+    state = str(data.get("status") or "").lower()
+    if job_id and state in {"completed", "succeeded", "success"}:
+        content_url = _join_api(base, f"/videos/{job_id}/content")
+        try:
+            raw, mime = await http.get_bytes(content_url, headers=headers, timeout=None)
+        except Exception:
+            raw, mime = b"", ""
+        if raw and "json" not in (mime or "") and len(raw) > 64:
+            return MediaBlob(raw, mime or "video/mp4", _filename("mp4"), source_url=content_url)
+    if remote:
+        return await _download_media(http, remote, headers, kind="video")
+    return None
+
+
+def _blob_from_b64(data: dict[str, Any], *, kind: str) -> MediaBlob | None:
     b64 = json_path(data, "b64_json") or json_path(data, "data.0.b64_json")
-    if b64:
-        raw = base64.b64decode(str(b64))
-        ext = "mp4" if kind == "video" else "png"
-        mime = "video/mp4" if kind == "video" else "image/png"
-        return MediaBlob(raw, mime, _filename(ext), source_url=None)
+    if not b64:
+        return None
+    raw = base64.b64decode(str(b64))
+    ext = "mp4" if kind == "video" else "png"
+    mime = "video/mp4" if kind == "video" else "image/png"
+    return MediaBlob(raw, mime, _filename(ext), source_url=None)
+
+
+def _remote_media_url(data: dict[str, Any]) -> str:
     remote = (
         json_path(data, "url")
         or json_path(data, "data.0.url")
@@ -389,16 +449,7 @@ async def _blob_from_payload(
         or json_path(data, "assets.video")
         or json_path(data, "result.url")
     )
-    if remote:
-        raw, mime = await http.get_bytes(str(remote), headers=headers, timeout=None)
-        ext = "mp4" if kind == "video" else "png"
-        return MediaBlob(
-            raw,
-            mime or ("video/mp4" if kind == "video" else "image/png"),
-            _filename(ext),
-            source_url=str(remote),
-        )
-    return None
+    return str(remote or "").strip()
 
 
 def _raise_if_video_failed(status: dict[str, Any]) -> None:
