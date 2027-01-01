@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 1.1.31 — 2027-01-02
+
+### Changed
+
+- **Desktop bots** — the schedule is a plain choice: every 15 or 30 minutes, every hour, every 3 hours, every day, weekdays, or a custom interval. The card shows that sentence. The stored value stays a cron expression.
+
+- **Desktop on Linux and Windows** — Linux opens the same desktop page as Mac, with its own window, a local agent, and the same folder and file actions. Windows can preview and open a file from the files tab the way Mac does.
+
+### Fixed
+
+- **Desktop bots** — deleting a bot or a group works. The Desktop window cannot show a confirmation dialog, so the delete button asks for a second click.
+
 ## 1.1.30 — 2027-01-02
 
 ### Fixed
