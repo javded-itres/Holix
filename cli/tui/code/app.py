@@ -36,6 +36,7 @@ from cli.tui.code.widgets import (
     CodeContextBar,
     CodeProcessBar,
     CodePrompt,
+    CodeRecapLine,
     CodeStatusBar,
     CodeStreamLine,
     CodeTodoList,
@@ -166,6 +167,7 @@ class HolixCodeApp(App):
         thinking.display = False
         yield thinking
         yield CodeWorkLine()
+        yield CodeRecapLine()
         yield Static("", id="scroll-hint")
         yield PromptQueue()
         yield CodeStatusBar()
@@ -1107,8 +1109,35 @@ class HolixCodeApp(App):
                         store_markdown=content,
                     )
             self.transcript_write("[dim]--- end history ---[/dim]\n")
+            self.run_worker(self._refresh_recap(), exclusive=True, group="recap")
         except Exception:
             pass
+
+    def _show_recap(self, text: str) -> None:
+        try:
+            self.query_one("#recap-line", CodeRecapLine).set_recap(text)
+        except Exception:
+            pass
+
+    async def _refresh_recap(self) -> None:
+        agent = self.agent
+        if agent is None:
+            return
+        try:
+            history = await agent.get_conversation_history(self.conversation_id, limit=24)
+        except Exception:
+            return
+        from core.runtime.session_recap import recap_for_messages
+
+        text = await recap_for_messages(
+            getattr(agent, "client", None),
+            str(getattr(agent, "model", "") or ""),
+            history,
+            profile=str(getattr(self, "profile", None) or "default"),
+            conversation_id=str(self.conversation_id or ""),
+        )
+        if text:
+            self._show_recap(text)
 
     def _on_agent_event(self, event: AgentEvent) -> None:
         # Defer UI mutations that touch widgets from agent workers (Textual main thread).
@@ -1396,6 +1425,7 @@ class HolixCodeApp(App):
             return
         if not self._prompt_queue:
             self._hide_active_prompt()
+            self.run_worker(self._refresh_recap(), exclusive=True, group="recap")
         self._pump_prompt_queue()
 
     def _edit_queued_prompt(self, item_id: str) -> None:

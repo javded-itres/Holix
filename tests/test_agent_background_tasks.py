@@ -222,6 +222,29 @@ def test_one_media_start_blocks_a_later_revision_call() -> None:
         },
     ]
     assert media_generation_already_started(delivered) is False
+    shell = [
+        {"role": "user", "content": "сделай анимацию выстрела"},
+        {
+            "role": "tool",
+            "content": (
+                "Background task started: id=task_render — "
+                "Рендер анимации выстрела. Running in this chat."
+            ),
+        },
+    ]
+    assert media_generation_already_started(shell) is False
+    titled = [
+        {"role": "user", "content": "нарисуй"},
+        {
+            "role": "tool",
+            "content": (
+                "Background task started: id=task_img — Генерация изображения.\n"
+                "Сейчас в очереди на генерацию: 1.\n"
+                "Когда изображение или видео будет готово, оно придёт в чат."
+            ),
+        },
+    ]
+    assert media_generation_already_started(titled) is True
 
 
 def test_wakeup_turn_is_not_replaced_by_the_idle_list_stop() -> None:

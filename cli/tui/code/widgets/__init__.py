@@ -5,6 +5,7 @@ from cli.tui.code.widgets.process_bar import CodeProcessBar
 from cli.tui.code.widgets.prompt import CodePrompt
 from cli.tui.code.widgets.prompt_history import PromptHistorySuggestions
 from cli.tui.code.widgets.prompt_queue import PromptQueue, QueuedPrompt
+from cli.tui.code.widgets.recap_line import CodeRecapLine
 from cli.tui.code.widgets.slash_suggestions import SlashCommandSuggestions
 from cli.tui.code.widgets.status_bar import CodeStatusBar
 from cli.tui.code.widgets.stream_line import CodeStreamLine
@@ -20,6 +21,7 @@ __all__ = [
     "CodeTodoList",
     "CodeStatusBar",
     "CodePrompt",
+    "CodeRecapLine",
     "PromptHistorySuggestions",
     "PromptQueue",
     "QueuedPrompt",

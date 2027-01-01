@@ -1,0 +1,316 @@
+"""Profile store for autonomous bots. One JSON file, no profile rewrite."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+_RESERVED = frozenset({"main", "default", "inherit", "parent"})
+_LOCKS: dict[str, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+_DEFAULT_SCHEDULE = "*/15 * * * *"
+
+
+def _now() -> str:
+    return datetime.now(UTC).replace(microsecond=0).isoformat()
+
+
+def slug_name(value: str) -> str:
+    """Stable id for a bot. Letters may be Cyrillic. Spaces become hyphens."""
+    text = (value or "").strip().lower()
+    text = re.sub(r"\s+", "-", text)
+    text = re.sub(r"[^\w\-]+", "", text, flags=re.UNICODE)
+    text = re.sub(r"-{2,}", "-", text).strip("-_")[:48]
+    if not text or text in _RESERVED:
+        raise ValueError(f"Invalid bot name: {value!r}")
+    return text
+
+
+def slug_group(value: str) -> str:
+    """Group label. Empty means the bot works alone."""
+    text = (value or "").strip().lower()
+    if not text:
+        return ""
+    text = re.sub(r"\s+", "-", text)
+    text = re.sub(r"[^\w\-]+", "", text, flags=re.UNICODE)
+    text = re.sub(r"-{2,}", "-", text).strip("-_")[:48]
+    return text
+
+
+def normalize_workspace(value: str) -> str:
+    """Absolute folder for one bot. Empty means the profile workspace."""
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    try:
+        path = Path(raw).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(f"Working directory is not a folder: {value}") from exc
+    if not path.is_dir():
+        raise ValueError(f"Working directory is not a folder: {value}")
+    return str(path)
+
+
+def bot_folder(bot: dict[str, Any] | None) -> str:
+    """Stored folder when it still exists. A missing path does not stop the bot."""
+    if not bot:
+        return ""
+    raw = str(bot.get("workspace") or "").strip()
+    if not raw:
+        return ""
+    try:
+        return normalize_workspace(raw)
+    except ValueError:
+        return ""
+
+
+def normalize_schedule(value: str) -> str:
+    """Cron expression. Empty becomes every 15 minutes."""
+    raw = (value or "").strip()
+    if not raw:
+        return _DEFAULT_SCHEDULE
+    from core.cron.schedule_parse import parse_schedule_to_cron
+
+    return parse_schedule_to_cron(raw)
+
+
+def _lock_for(path: Path) -> threading.Lock:
+    key = str(path)
+    with _LOCKS_GUARD:
+        lock = _LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _LOCKS[key] = lock
+        return lock
+
+
+class BotStore:
+    """``{profile}/data/bots.json``."""
+
+    def __init__(self, profile: str) -> None:
+        from core.profile.names import profile_dir_for_name
+
+        self.profile = (profile or "default").strip() or "default"
+        self.path = profile_dir_for_name(self.profile) / "data" / "bots.json"
+
+    def list_bots(self) -> list[dict[str, Any]]:
+        with _lock_for(self.path):
+            bots = self._read()
+        bots.sort(key=lambda row: str(row.get("updated_at") or ""), reverse=True)
+        return bots
+
+    def get(self, name: str) -> dict[str, Any] | None:
+        try:
+            key = slug_name(name)
+        except ValueError:
+            return None
+        for row in self.list_bots():
+            if row.get("id") == key:
+                return row
+        return None
+
+    def upsert(
+        self,
+        name: str,
+        brief: str,
+        *,
+        schedule: str = "",
+        group: str = "",
+        start: bool | None = None,
+        workspace: str | None = None,
+        keep_id: str = "",
+    ) -> dict[str, Any]:
+        """Create or update. ``start=None`` keeps the previous running flag.
+
+        ``workspace=None`` keeps the saved folder. An empty string clears it.
+        ``keep_id`` renames that bot instead of creating a second one.
+        """
+        orders = (brief or "").strip()
+        if not orders:
+            raise ValueError("brief is required")
+        label = (name or "").strip() or " ".join(orders.split()[:4])
+        bot_id = slug_name(label)
+        cron = normalize_schedule(schedule)
+        label = slug_group(group)
+        previous_key = ""
+        if (keep_id or "").strip():
+            try:
+                previous_key = slug_name(keep_id)
+            except ValueError:
+                previous_key = ""
+        with _lock_for(self.path):
+            bots = self._read()
+            previous = (
+                next((row for row in bots if row.get("id") == previous_key), None)
+                if previous_key
+                else None
+            )
+            current = next((row for row in bots if row.get("id") == bot_id), None)
+            if previous is not None and current is not None and previous is not current:
+                raise ValueError(f"A bot named {bot_id!r} already exists")
+            if previous is not None and current is None:
+                previous["id"] = bot_id
+                current = previous
+            now = _now()
+            if current is None:
+                current = {
+                    "id": bot_id,
+                    "name": bot_id,
+                    "created_at": now,
+                    "run_count": 0,
+                    "last_status": "",
+                    "last_result": "",
+                    "last_error": "",
+                    "last_run_at": "",
+                    "next_run_at": "",
+                    "state": "stopped",
+                    "workspace": "",
+                }
+                bots.append(current)
+            current["name"] = bot_id
+            current["brief"] = orders
+            current["schedule"] = cron
+            current["group"] = label
+            _, groups = self._load()
+            if label and label not in groups:
+                groups.append(label)
+            if workspace is not None:
+                current["workspace"] = normalize_workspace(workspace)
+            elif not str(current.get("workspace") or "").strip():
+                current["workspace"] = ""
+            if start is True:
+                current["state"] = "running"
+                current["next_run_at"] = now
+            elif start is False:
+                current["state"] = "stopped"
+                current["next_run_at"] = ""
+            current["updated_at"] = now
+            self._write(bots, groups)
+            return dict(current)
+
+    def set_state(self, name: str, state: str) -> dict[str, Any] | None:
+        bot_id = slug_name(name)
+        running = state == "running"
+        with _lock_for(self.path):
+            bots = self._read()
+            current = next((row for row in bots if row.get("id") == bot_id), None)
+            if current is None:
+                return None
+            current["state"] = "running" if running else "stopped"
+            current["next_run_at"] = _now() if running else ""
+            current["updated_at"] = _now()
+            self._write(bots)
+            return dict(current)
+
+    def save_row(self, row: dict[str, Any]) -> None:
+        bot_id = str(row.get("id") or "")
+        if not bot_id:
+            return
+        with _lock_for(self.path):
+            bots = self._read()
+            replaced = False
+            for index, current in enumerate(bots):
+                if current.get("id") == bot_id:
+                    bots[index] = dict(row)
+                    replaced = True
+                    break
+            if not replaced:
+                bots.append(dict(row))
+            self._write(bots)
+
+    def list_groups(self) -> list[str]:
+        """Saved groups, then any group a bot still uses."""
+        with _lock_for(self.path):
+            bots, groups = self._load()
+        found = list(groups)
+        for row in bots:
+            label = str(row.get("group") or "")
+            if label and label not in found:
+                found.append(label)
+        return found
+
+    def save_group(self, name: str) -> str:
+        """Remember a group before any bot joins it."""
+        label = slug_group(name)
+        if not label:
+            raise ValueError("group name is required")
+        with _lock_for(self.path):
+            bots, groups = self._load()
+            if label not in groups:
+                groups.append(label)
+                self._write(bots, groups)
+        return label
+
+    def remove_group(self, name: str) -> bool:
+        """Drop a group. Bots that were in it stay, without a group."""
+        label = slug_group(name)
+        if not label:
+            return False
+        with _lock_for(self.path):
+            bots, groups = self._load()
+            used = any(str(row.get("group") or "") == label for row in bots)
+            if label not in groups and not used:
+                return False
+            for row in bots:
+                if str(row.get("group") or "") == label:
+                    row["group"] = ""
+            self._write(bots, [item for item in groups if item != label])
+        return True
+
+    def remove(self, name: str) -> bool:
+        try:
+            bot_id = slug_name(name)
+        except ValueError:
+            return False
+        with _lock_for(self.path):
+            bots = self._read()
+            kept = [row for row in bots if row.get("id") != bot_id]
+            if len(kept) == len(bots):
+                return False
+            self._write(kept)
+            return True
+
+    def _read(self) -> list[dict[str, Any]]:
+        return self._load()[0]
+
+    def _load(self) -> tuple[list[dict[str, Any]], list[str]]:
+        if not self.path.is_file():
+            return [], []
+        try:
+            payload = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return [], []
+        if not isinstance(payload, dict):
+            return [], []
+        rows = payload.get("bots")
+        bots = (
+            [dict(row) for row in rows if isinstance(row, dict) and row.get("id")]
+            if isinstance(rows, list)
+            else []
+        )
+        groups: list[str] = []
+        raw_groups = payload.get("groups")
+        if isinstance(raw_groups, list):
+            for item in raw_groups:
+                label = slug_group(str(item))
+                if label and label not in groups:
+                    groups.append(label)
+        return bots, groups
+
+    def _write(self, bots: list[dict[str, Any]], groups: list[str] | None = None) -> None:
+        if groups is None:
+            groups = self._load()[1]
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        blob = json.dumps(
+            {"version": 1, "bots": bots, "groups": groups},
+            ensure_ascii=False,
+            indent=2,
+        )
+        temporary = self.path.with_suffix(".json.tmp")
+        temporary.write_text(blob + "\n", encoding="utf-8")
+        os.replace(temporary, self.path)

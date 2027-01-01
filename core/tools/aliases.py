@@ -146,6 +146,13 @@ TOOL_ALIASES: dict[str, str] = {
     # Sub-agents
     "delegate": "delegate_to_subagent",
     "spawn_agent": "delegate_to_subagent",
+    "create_agent": "save_custom_agent",
+    "save_agent": "save_custom_agent",
+    "new_agent": "save_custom_agent",
+    "save_subagent": "save_custom_agent",
+    "create_bot": "save_bot",
+    "new_bot": "save_bot",
+    "save_worker": "save_bot",
     "ask": "ask_user",
     "ask_human": "ask_user",
 }
