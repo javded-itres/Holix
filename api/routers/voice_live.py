@@ -169,7 +169,15 @@ async def read_voice_settings(
 
     if not PermissionChecker(key_info["permissions"]).can_read():
         raise HTTPException(status_code=403, detail="Insufficient permissions")
-    return dialogue_settings(_profile_name(profile))
+    name = _profile_name(profile)
+    payload = dialogue_settings(name)
+    try:
+        from core.voice.media_shelf import profile_library
+
+        payload["library"] = profile_library(name)
+    except Exception:
+        payload["library"] = []
+    return payload
 
 
 async def _pin_running_model(request: Request, profile: str) -> None:
@@ -608,7 +616,11 @@ async def voice_live(ws: WebSocket) -> None:
             elif kind == "ask":
                 session.decide_ask(str(payload.get("id") or ""), str(payload.get("text") or ""))
             elif kind == "workspace":
-                session.pin_workspace(str(payload.get("text") or ""))
+                folder = str(payload.get("text") or "").strip()
+                if folder:
+                    session.pin_workspace(folder)
+                else:
+                    session.announce_workspace()
             elif kind == "agent":
                 # Custom agent for voice turns: they carry no say payload.
                 session.set_run_agent(str(payload.get("name") or ""))
@@ -634,6 +646,8 @@ async def voice_live(ws: WebSocket) -> None:
                 return
             elif kind == "agents":
                 await _handle_agents(ws, session, profile, payload, lock=send_lock)
+            elif kind == "bots":
+                await _handle_bots(ws, profile, payload, lock=send_lock)
             elif kind == "search":
                 await _handle_search(ws, profile, payload, lock=send_lock)
             elif kind == "reflexion":
@@ -1105,6 +1119,132 @@ async def _handle_search(
         return
 
 
+def _bot_start_flag(value: object) -> bool | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return None
+
+
+async def _handle_bots(
+    ws: WebSocket,
+    profile: str,
+    payload: dict,
+    *,
+    lock: asyncio.Lock,
+) -> None:
+    """Bots tab RPC over the voice socket. Ops: list, save, start, stop, delete, save_group, delete_group."""
+    from core.bots.runner import kick_bot, stop_bot_task
+    from core.bots.store import BotStore
+
+    op = str(payload.get("op") or "").strip().lower()
+    store = BotStore(profile)
+
+    async def send(body: dict) -> None:
+        await _agents_send(ws, lock, body)
+
+    if op == "list":
+        await send(
+            {
+                "type": "bots",
+                "op": "list",
+                "items": store.list_bots(),
+                "groups": store.list_groups(),
+            }
+        )
+        return
+    if op == "save_group":
+        try:
+            label = store.save_group(str(payload.get("name") or ""))
+        except ValueError as exc:
+            await send(
+                {"type": "bots", "op": "group_saved", "ok": False, "text": _agent_error(exc)}
+            )
+            return
+        await send(
+            {
+                "type": "bots",
+                "op": "group_saved",
+                "ok": True,
+                "name": label,
+                "groups": store.list_groups(),
+            }
+        )
+        return
+    if op == "delete_group":
+        try:
+            removed = store.remove_group(str(payload.get("name") or ""))
+        except ValueError as exc:
+            await send(
+                {"type": "bots", "op": "group_deleted", "ok": False, "text": _agent_error(exc)}
+            )
+            return
+        await send(
+            {
+                "type": "bots",
+                "op": "group_deleted",
+                "ok": removed,
+                "groups": store.list_groups(),
+            }
+        )
+        return
+    if op == "save":
+        item = payload.get("item") if isinstance(payload.get("item"), dict) else {}
+        previous = str(item.get("id") or "").strip()
+        try:
+            saved = store.upsert(
+                str(item.get("name") or ""),
+                str(item.get("brief") or ""),
+                schedule=str(item.get("schedule") or ""),
+                group=str(item.get("group") or ""),
+                start=_bot_start_flag(item.get("start")),
+                workspace=str(item.get("workspace") or "") if "workspace" in item else None,
+                keep_id=previous,
+            )
+        except ValueError as exc:
+            await send({"type": "bots", "op": "saved", "ok": False, "text": _agent_error(exc)})
+            return
+        saved_id = str(saved.get("id") or "")
+        if previous and previous != saved_id:
+            stop_bot_task(profile, previous)
+        if saved.get("state") == "running":
+            kick_bot(profile, saved_id)
+        await send({"type": "bots", "op": "saved", "ok": True, "item": saved})
+        return
+    if op in {"start", "stop"}:
+        name = str(payload.get("name") or "").strip()
+        try:
+            row = store.set_state(name, "running" if op == "start" else "stopped")
+        except ValueError as exc:
+            await send({"type": "bots", "op": op, "ok": False, "text": _agent_error(exc)})
+            return
+        if row is None:
+            await send({"type": "bots", "op": op, "ok": False, "text": "Нет такого бота"})
+            return
+        if op == "start":
+            kick_bot(profile, str(row.get("id") or ""))
+        else:
+            stop_bot_task(profile, str(row.get("id") or ""))
+        await send({"type": "bots", "op": op, "ok": True, "item": row})
+        return
+    if op == "delete":
+        name = str(payload.get("name") or "").strip()
+        try:
+            removed = store.remove(name)
+        except ValueError as exc:
+            await send({"type": "bots", "op": "deleted", "ok": False, "text": _agent_error(exc)})
+            return
+        if removed:
+            stop_bot_task(profile, name)
+        await send({"type": "bots", "op": "deleted", "ok": removed, "name": name})
+
+
 async def _handle_agents(
     ws: WebSocket,
     session: object,
@@ -1377,6 +1517,8 @@ async def _send_event(ws: WebSocket, event: VoiceEvent) -> None:
     }
     if event.tool_name:
         payload["name"] = event.tool_name
+    if event.speaker:
+        payload["speaker"] = event.speaker
     if event.tool_args:
         payload["args"] = event.tool_args
     if event.type in {"tool", "plan", "ask", "skill"}:

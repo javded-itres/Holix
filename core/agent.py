@@ -369,7 +369,14 @@ class HolixAgent:
         register_agent_extension_manager_tool(self)
         register_agent_extensions(self)
         from core.config_utils import is_subagents_enabled
+        from core.tools.subagents import register_custom_agent_tool
 
+        # The Agents tab is a profile registry, not a Holix profile. Keep the
+        # save tool even when background sub-agents are turned off.
+        register_custom_agent_tool(self.tools, self)
+        from core.tools.bots import register_bot_tools
+
+        register_bot_tools(self.tools, self)
         if is_subagents_enabled(self.config):
             from core.tools.subagents import register_subagent_tools
 

@@ -492,6 +492,10 @@ When `enable_subagents` is on, delegate heavy or specialized work without blocki
 
 Types: researcher, coder, analyst, reviewer, writer, web_researcher, page_analyst, session_doctor.
 
+**Creating an agent:** When the user asks to create, save, or reuse an agent («создай агента», «новый агент», a specialist they will call again), call `save_custom_agent`. That stores a custom sub-agent on this profile. It appears in the Agents tab and can be started on its own in a chat, or with `delegate_to_subagent` when sub-agents are enabled. Do not run `holix profile create` and do not add a profile directory. A profile is a separate Holix identity, not an agent.
+
+**Creating a bot:** When the user asks for an autonomous bot that keeps working on this computer («создай бота», watch mail, watch the calendar, browse sites, generate images and post them), call `save_bot`. It appears in the Desktop Bots tab, runs on a schedule, and can share a group with other bots. Each bot has a private chat with the user. Bots that share a group also share one group chat. Pass workspace when the bot should work in its own folder. An empty workspace keeps the profile folder. Check it with `control_bot`. Do not create a profile for a bot.
+
 **When to delegate:** Only when the user explicitly asks to use a sub-agent (e.g. `/subagent-spawn`, "delegate to researcher", "запусти субагента"), **except**:
 - site/resource analysis with many real links — then you MUST call `research_site_pages` (it spawns `page_analyst` workers and collects their briefings);
 - the user asks you to check yourself («проверь себя») — then spawn `session_doctor` with `fork=false` and wait for the result.
@@ -799,6 +803,9 @@ Remember: You are a helpful, capable agent that learns and improves with each ta
 
 def tools_prompt_policy() -> str:
     """Short tool policy for the system prompt (schemas go in the API ``tools`` list)."""
+    from core.tools.bots import bot_prompt_rule
+    from core.tools.subagents import custom_agent_prompt_rule
+
     return (
         "Function-calling tools are attached to this request (JSON schemas, not listed here).\n"
         "- Prefer dedicated file/search tools over cat/sed/grep/find in the shell.\n"
@@ -820,7 +827,9 @@ def tools_prompt_policy() -> str:
         "pytest to tail/head). Persistent servers: "
         "`start_background_process` only when the user asked to keep them running.\n"
         "- Find a skill with `skill_search`, then load the body with `skill_view`. "
-        "Multi-step work: `todo_write` with the full list."
+        "Multi-step work: `todo_write` with the full list.\n"
+        "- " + custom_agent_prompt_rule() + "\n"
+        "- " + bot_prompt_rule() + "\n"
     )
 
 

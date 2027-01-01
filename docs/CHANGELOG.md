@@ -2,7 +2,27 @@
 
 ## Unreleased
 
+## 1.1.30 — 2027-01-02
+
+### Fixed
+
+- **Dialogue library** — generated images and videos stay in the library after Desktop is reopened. The shelf keeps its tokens, and settings also lists the files already saved under each workspace `media` folder.
+
+- **Dialogue file tab** — «Просмотр файлов» opens the workspace of the current chat. A folder picked for that chat stays its workspace. The tab no longer starts in the home directory.
+
+- **Dialogue task status** — a background job in the live chat reports when it starts and when it finishes. A failure, including a zero exit whose log contains a traceback, starts a follow-up turn so the agent can tell the user and continue. A finished image or video does the same, so the rest of the request continues, and the follow-up is told not to generate that file again. Reconnecting reports a failure from the last two hours and a success from the last 15 minutes.
+
+- **Dialogue background shell** — a `run_terminal_command` that moves to the background no longer ends the live turn with an empty reply. Only `generate_image` and `generate_video` still close the step so a second generation is not started.
+
+- **Dialogue media paths** — a tool result or reply that names an existing image or video shows that file in the live chat from any directory, including a Windows drive path. The page still loads it only through an unguessable token.
+
 ### Added
+
+- **Desktop bots** — an autonomous bot keeps a standing job on this computer (mail, calendar, sites, images, posts) on a schedule. The Desktop Bots tab lists them and starts or stops each one. Chat creates and checks them with `save_bot` and `control_bot`. Bots in one group leave notes for each other and pick up that work on the next run. Each bot has a private chat with the user, and a group has one shared chat. A bot can keep its own working directory; an empty one uses the profile folder. Create and edit a bot in a dialog that uses the window: the brief fills the left side, and the other fields stay full width. Groups are created on their own, then chosen from that list. A group chat shows each bot with its own icon and its own message. Card actions are icon buttons. A scheduled run uses that bot's own dialogue, so the chat shows each step and the session keeps the same memory and context compression as the main chat.
+
+- **Session recap** — the TUI and the Desktop chat show a one-line `Recap —` footnote of what this conversation already did. The sentence is display-only and is not written into the chat history.
+
+- **Custom agents** — `save_custom_agent` stores a reusable sub-agent on the current profile so it shows in the Agents tab and can be started in its own chat. Asking to create an agent does not run `holix profile create`.
 
 - **Generation queue** — `generation_queue` shows how many image and video jobs are waiting. `generate_image` and `generate_video` include that count when they start a background task, and the chat reply tells the user.
 

@@ -99,6 +99,19 @@ Screen {
     display: block;
 }
 
+#recap-line {
+    display: none;
+    height: auto;
+    max-height: 3;
+    padding: 0 1;
+    color: $text-muted;
+    text-style: italic;
+}
+
+#recap-line.visible {
+    display: block;
+}
+
 #stream-line {
     height: auto;
     max-height: 10;

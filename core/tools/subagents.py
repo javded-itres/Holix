@@ -3,11 +3,28 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from core.config_utils import is_subagents_enabled
 from core.subagents.registry import list_available_subagents
 from core.tools.base import BaseTool
+
+# Names the Agents tab refuses. A profile is not created for these either.
+_RESERVED_AGENT_NAMES = frozenset({"main", "default", "inherit", "parent"})
+
+
+def custom_agent_prompt_rule() -> str:
+    """Always-on rule: «создай агента» is a sub-agent, not a Holix profile."""
+    return (
+        "When the user asks to create, save, or reuse an agent "
+        "(«создай агента», «новый агент», a specialist they will call again), "
+        "call `save_custom_agent`. That stores a custom sub-agent on this profile. "
+        "It appears in the Agents tab and can be started on its own in a chat, "
+        "or with `delegate_to_subagent` when sub-agents are enabled. "
+        "Do not run `holix profile create` and do not add a profile directory. "
+        "A profile is a separate Holix identity, not an agent."
+    )
 
 
 def _profile_name(parent: Any) -> str | None:
@@ -376,6 +393,181 @@ class ListSubAgentTypesTool(BaseTool):
         )
 
 
+def _slug_agent_name(name: str) -> str:
+    raw = (name or "").strip().lower()
+    raw = re.sub(r"[\s/]+", "-", raw)
+    raw = re.sub(r"[^a-z0-9_-]", "", raw)
+    raw = re.sub(r"-{2,}", "-", raw).strip("-_")
+    return raw
+
+
+def _string_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        parts = re.split(r"[,;\n]+", value)
+        return [part.strip() for part in parts if part.strip()]
+    if isinstance(value, (list, tuple)):
+        return [str(part).strip() for part in value if str(part).strip()]
+    return []
+
+
+def _flag(value: Any, *, default: bool) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() not in {"0", "false", "no", "off"}
+    return bool(value)
+
+
+class SaveCustomAgentTool(BaseTool):
+    """Write a reusable sub-agent into the Agents tab of this profile."""
+
+    def __init__(self, parent_agent: Any):
+        super().__init__()
+        self._parent = parent_agent
+        self.name = "save_custom_agent"
+        self.description = (
+            "Create or update a reusable custom sub-agent on this profile (Agents tab). "
+            "Use when the user asks to create, save, or reuse an agent "
+            "(создай агента, новый агент, a specialist they will call again). "
+            "Do not run `holix profile create` and do not add a profile directory. "
+            "A profile is a separate Holix identity, not an agent. "
+            "The saved agent appears in the Agents tab and can be started on its own "
+            "or with delegate_to_subagent."
+        )
+        self.risk_level = "low"
+        self.parameters = {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": (
+                        "Short latin slug, 2–48 chars, starts with a letter "
+                        "(example: blender). Shown in the Agents tab."
+                    ),
+                },
+                "description": {
+                    "type": "string",
+                    "description": "One line: what this agent is for.",
+                },
+                "system_prompt": {
+                    "type": "string",
+                    "description": (
+                        "Role and procedure for this agent. Tell it to write files "
+                        "in the current workspace, not in /tmp."
+                    ),
+                },
+                "tools": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Tool names. For an agent that creates files include "
+                        "read_file, write_file, patch_file, list_directory, grep, "
+                        "glob, terminal. Omit to use the default set."
+                    ),
+                },
+                "skills": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Skill names. Empty with skills_inherit keeps every profile skill.",
+                },
+                "mcp_servers": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "MCP server names. Empty with mcp_inherit keeps the profile servers.",
+                },
+                "skills_inherit": {
+                    "type": "boolean",
+                    "description": "Use this profile's skills when skills is empty. Default true.",
+                },
+                "mcp_inherit": {
+                    "type": "boolean",
+                    "description": "Use this profile's MCP servers when mcp_servers is empty. Default true.",
+                },
+            },
+            "required": ["name", "description", "system_prompt"],
+        }
+
+    async def execute(
+        self,
+        name: str,
+        description: str = "",
+        system_prompt: str = "",
+        tools: Any = None,
+        skills: Any = None,
+        mcp_servers: Any = None,
+        skills_inherit: bool | None = None,
+        mcp_inherit: bool | None = None,
+    ) -> str:
+        from core.subagents.store import (
+            DEFAULT_CUSTOM_TOOLS,
+            CustomSubAgentType,
+            SubAgentTypeStore,
+            sync_custom_type_profile_bindings,
+            validate_custom_type_name,
+        )
+
+        profile = _profile_name(self._parent) or "default"
+        slug = _slug_agent_name(name)
+        if slug in _RESERVED_AGENT_NAMES:
+            return (
+                f"Error: name '{slug}' is reserved for the main agent. "
+                "Pick another slug. Do not create a Holix profile."
+            )
+        try:
+            slug = validate_custom_type_name(slug)
+        except ValueError as exc:
+            return f"Error: {exc}. Do not create a Holix profile."
+        role = (system_prompt or "").strip() or (description or "").strip()
+        if not role:
+            return (
+                "Error: system_prompt or description is required so the agent has a role. "
+                "Do not create a Holix profile."
+            )
+        chosen_tools = _string_list(tools) or list(DEFAULT_CUSTOM_TOOLS)
+        custom = CustomSubAgentType.from_dict(
+            {
+                "name": slug,
+                "description": (description or "").strip() or slug,
+                "system_prompt": role,
+                "tools": chosen_tools,
+                "skills": _string_list(skills),
+                "mcp_servers": _string_list(mcp_servers),
+                "skills_inherit": _flag(skills_inherit, default=True),
+                "mcp_inherit": _flag(mcp_inherit, default=True),
+            }
+        )
+        try:
+            saved = SubAgentTypeStore(profile).upsert(custom)
+        except Exception as exc:
+            return f"Error: could not save sub-agent '{slug}': {exc}"
+        binding_note = ""
+        # Default inherit with an empty skill/MCP list is already the profile
+        # default. Skip the profile rewrite so a save cannot expand resolved
+        # secrets or merged servers back into config.yaml.
+        needs_binding = (
+            bool(saved.skills)
+            or bool(saved.mcp_servers)
+            or not saved.skills_inherit
+            or not saved.mcp_inherit
+            or bool((saved.model_slot or "").strip())
+            or bool((saved.external_cli_id or "").strip())
+            or saved.max_tokens is not None
+        )
+        if needs_binding:
+            try:
+                sync_custom_type_profile_bindings(profile, saved)
+            except Exception as exc:
+                binding_note = f" Profile skill/MCP bindings were not updated: {exc}."
+        return (
+            f"Saved custom sub-agent '{saved.name}' on profile '{profile}'. "
+            "It is in the Agents tab. Start it on its own in a chat, or call "
+            f"delegate_to_subagent(agent_type='{saved.name}', task=...). "
+            "A Holix profile was not created." + binding_note
+        )
+
+
 class TerminateSubAgentTool(BaseTool):
     """Cancel a running sub-agent."""
 
@@ -398,8 +590,14 @@ class TerminateSubAgentTool(BaseTool):
         return "terminated" if ok else f"could not terminate '{job_id}' (not running?)"
 
 
+def register_custom_agent_tool(registry: Any, parent_agent: Any) -> None:
+    """Agents-tab save. Stays available when background sub-agents are off."""
+    registry.register(SaveCustomAgentTool(parent_agent))
+
+
 def register_subagent_tools(registry: Any, parent_agent: Any) -> None:
     """Attach sub-agent tools to the main agent registry."""
+    register_custom_agent_tool(registry, parent_agent)
     registry.register(DelegateToSubAgentTool(parent_agent))
     registry.register(WaitSubAgentResultTool(parent_agent))
     registry.register(ListSubAgentsTool(parent_agent))

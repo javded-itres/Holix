@@ -7,6 +7,7 @@ import asyncio
 import json
 import math
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from core.voice.audiosocket import (
@@ -686,7 +687,11 @@ async def test_room_reloads_the_chat_for_the_same_user(tmp_path, monkeypatch) ->
         replay = first.replay()
         assert any(event.type == "transcript" and event.text == "привет" for event in replay)
         assert any(event.type == "agent" and event.text == "я здесь" for event in replay)
-        assert all(event.type != "cue" for event in replay)
+        ordered = [event.type for event in replay if event.type in {"transcript", "cue", "agent"}]
+        assert ordered == ["transcript", "cue", "agent"]
+        tool = next(event for event in replay if event.type == "cue")
+        assert tool.state == "tool"
+        assert tool.text == "run"
         first.close()
         third = await book.acquire("default", "local", factory)
         assert third is not first
@@ -697,6 +702,87 @@ async def test_room_reloads_the_chat_for_the_same_user(tmp_path, monkeypatch) ->
             worker = session._worker
             if worker is not None:
                 await asyncio.wait_for(worker, timeout=2)
+
+
+def test_file_tab_hears_the_current_workspace(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("HOLIX_HOME", str(tmp_path))
+    root = tmp_path / "workspace"
+    root.mkdir()
+    agent = SimpleNamespace(config=SimpleNamespace(workspace_root=str(root)))
+    hooks = SimpleNamespace(_agent=agent, _profile="dialogue", confirm_tools=False)
+    session = LiveVoiceSession(hooks, conversation_id="voice-desk")
+    try:
+        cue = [event for event in session.replay() if event.state == "workspace"]
+        assert cue[-1].text == str(root.resolve())
+        other = tmp_path / "other"
+        other.mkdir()
+        assert session.pin_workspace(str(other)) == str(other.resolve())
+        told = [event for event in session.replay() if event.state == "workspace"]
+        assert told[-1].text == str(other.resolve())
+        session.announce_workspace()
+        event = session._events.get_nowait()
+        assert event.type == "cue" and event.state == "workspace"
+        assert event.text == str(other.resolve())
+    finally:
+        session.close()
+
+
+@pytest.mark.asyncio
+async def test_recap_is_a_footnote_not_a_chat_line(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("HOLIX_HOME", str(tmp_path))
+    from core.runtime.session_recap import recap_transcript, store_recap
+
+    messages = [
+        {"role": "user", "content": "Поправь кнопку"},
+        {"role": "assistant", "content": "Кнопка стоит отдельно."},
+    ]
+    store_recap(
+        "dialogue",
+        "voice-desk",
+        "Мы развели кнопку и текст.",
+        recap_transcript(messages),
+    )
+
+    async def history(conversation_id: str, limit: int = 24) -> list[dict[str, str]]:
+        del conversation_id, limit
+        return messages
+
+    agent = SimpleNamespace(
+        config=SimpleNamespace(workspace_root=""),
+        get_conversation_history=history,
+        client=object(),
+        model="m",
+    )
+    hooks = SimpleNamespace(_agent=agent, _profile="dialogue", confirm_tools=False)
+    session = LiveVoiceSession(hooks, conversation_id="voice-desk")
+    try:
+        cues = [event for event in session.replay() if event.state == "recap"]
+        assert cues[-1].text == "Мы развели кнопку и текст."
+        assert all(getattr(event, "state", "") != "recap" for event in session._story)
+        pending = session._recap_task
+        if pending is not None and not pending.done():
+            pending.cancel()
+            try:
+                await pending
+            except asyncio.CancelledError:
+                pass
+
+        async def newer(*_args, **_kwargs) -> str:
+            return "Мы закрыли просмотр картинки."
+
+        monkeypatch.setattr("core.runtime.session_recap.recap_for_messages", newer)
+        await session._refresh_recap()
+        seen = []
+        while True:
+            try:
+                seen.append(session._events.get_nowait())
+            except asyncio.QueueEmpty:
+                break
+        recaps = [event for event in seen if event.state == "recap"]
+        assert recaps[-1].text == "Мы закрыли просмотр картинки."
+        assert all(getattr(event, "state", "") != "recap" for event in session._story)
+    finally:
+        session.close()
 
 
 @pytest.mark.asyncio
@@ -761,6 +847,38 @@ async def test_ask_stays_in_the_story(tmp_path, monkeypatch) -> None:
     done = [event for event in session.replay() if event.type == "ask"]
     assert done[0].state == "done"
     assert "yes" in done[0].tool_args
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_tool_cues_stay_in_the_story(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("HOLIX_HOME", str(tmp_path))
+    from core.voice.rooms import story_path
+
+    session = LiveVoiceSession(ScriptHooks(["ок"]), conversation_id="bot-mail")
+    session._story_path = story_path("default", "local", "bot-mail")
+    session._remember(VoiceEvent(type="cue", text="react", state="mode"))
+    session._remember(
+        VoiceEvent(type="cue", text="run", state="tool", tool_name="shell", tool_args="ls")
+    )
+    session._remember(VoiceEvent(type="agent", text="готово", final=True))
+    rows = json.loads(session._story_path.read_text(encoding="utf-8"))
+    assert [row["type"] for row in rows] == ["cue", "agent"]
+    assert rows[0]["state"] == "tool"
+    assert rows[0]["name"] == "shell"
+    assert rows[0]["args"] == "ls"
+    assert rows[0]["text"] == "run"
+    session._story.clear()
+    session.load_story()
+    replay = [
+        event
+        for event in session.replay()
+        if event.type in {"cue", "agent"} and event.state != "mode"
+    ]
+    assert [(event.type, event.state, event.tool_name or event.text) for event in replay] == [
+        ("cue", "tool", "shell"),
+        ("agent", "", "готово"),
+    ]
     session.close()
 
 

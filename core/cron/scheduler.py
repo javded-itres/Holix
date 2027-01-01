@@ -34,6 +34,16 @@ def _schedule_memory_consolidate() -> None:
         logger.debug("memory consolidate schedule failed", exc_info=True)
 
 
+def _schedule_bots() -> None:
+    """Dispatch autonomous Desktop bots without holding the cron tick."""
+    try:
+        from core.bots.runner import dispatch_due_bots
+
+        dispatch_due_bots()
+    except Exception:
+        logger.debug("bot dispatch failed", exc_info=True)
+
+
 def _schedule_pr_watch() -> None:
     """Poll bound pull requests without holding the cron tick on ``gh``."""
     try:
@@ -86,6 +96,7 @@ class GlobalCronScheduler:
     async def tick(self) -> None:
         _schedule_pr_watch()
         _schedule_memory_consolidate()
+        _schedule_bots()
         now = datetime.now(UTC)
         for profile, jobs in self._index.iter_enabled_jobs():
             for job in jobs:
@@ -136,6 +147,7 @@ class CronScheduler:
     async def tick(self) -> None:
         _schedule_pr_watch()
         _schedule_memory_consolidate()
+        _schedule_bots()
         now = datetime.now(UTC)
         for job in self._store.list_jobs(enabled_only=True):
             if active_runs.is_active(job.id):

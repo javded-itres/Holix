@@ -30,6 +30,7 @@ class VoiceEvent:
     tool_id: str = ""
     tool_name: str = ""
     tool_args: str = ""
+    speaker: str = ""
 
 
 @dataclass(frozen=True)
@@ -210,6 +211,128 @@ def _tool_args_preview(arguments: object) -> str:
     return "\n".join(lines)
 
 
+def _last_output_line(output: str) -> str:
+    for line in reversed((output or "").splitlines()):
+        text = " ".join(line.split())
+        if text:
+            return text[:180]
+    return ""
+
+
+def _output_says_failed(output: str) -> bool:
+    text = output or ""
+    return "Traceback (most recent call last)" in text or text.lstrip().startswith("Error:")
+
+
+def _task_failed(status: str, code: object, output: str) -> bool:
+    if status == "killed":
+        return False
+    if status == "failed":
+        return True
+    if isinstance(code, int) and code not in {0, -1}:
+        return True
+    return _output_says_failed(output)
+
+
+def _task_status_line(
+    label: str,
+    *,
+    status: str,
+    code: object,
+    output: str,
+    failed: bool,
+) -> str:
+    if status == "killed":
+        return f"Задача остановлена: {label}"
+    if failed:
+        tail = _last_output_line(output)
+        extra = f" {tail}" if tail else ""
+        if isinstance(code, int) and code not in {0, -1}:
+            return f"Задача упала: {label} (код {code}).{extra}"[:300]
+        return f"Задача упала: {label}.{extra}"[:300]
+    return f"Задача готова: {label}"
+
+
+def _shown_media_file(output: str) -> bool:
+    """True when the job output names an image or video that is already on disk."""
+    from pathlib import Path
+
+    from core.voice.media_shelf import media_kind, named_media
+
+    for path in named_media(output):
+        try:
+            resolved = Path(path).expanduser()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if resolved.is_file() and media_kind(resolved):
+            return True
+    return False
+
+
+def _task_needs_agent(*, status: str, code: object, output: str, failed: bool) -> bool:
+    """Wake the agent when a job finishes, including one whose file is already shown.
+
+    A killed job stays quiet. A finished image still wakes the agent so a request
+    that continues after the picture (a 3D model, an edit) does not stop.
+    """
+    del code, output, failed
+    return status != "killed"
+
+
+_CATCH_UP_SECONDS = 7200.0
+# A successful job only resumes the chat when it finished recently. An older
+# picture must not start a new turn every time the page reconnects.
+_CONTINUE_SECONDS = 900.0
+# Task ids already shown by a live listener. A reconnect in this process
+# must not start a second turn for the same job.
+_announced_task_ids: set[str] = set()
+
+
+def _chat_tasks(profile: str, conversation_id: str) -> list[object]:
+    """Running jobs in memory, plus finished ones stored for this chat."""
+    from core.runtime.agent_tasks import _load_finished, get_agent_task_registry
+
+    rows: list[object] = list(
+        get_agent_task_registry().list_for(profile=profile, conversation_id=conversation_id)
+    )
+    seen = {str(getattr(task, "task_id", "") or "") for task in rows}
+    for task in _load_finished(profile, conversation_id):
+        task_id = str(getattr(task, "task_id", "") or "")
+        if task_id and task_id not in seen:
+            rows.append(task)
+            seen.add(task_id)
+    rows.sort(key=lambda task: float(getattr(task, "started_at", 0) or 0), reverse=True)
+    return rows
+
+
+def _newest_recent_failure(tasks: list[object], *, now: float) -> object | None:
+    """The latest job to resume: a recent finish, or a failure from the last two hours."""
+    latest_fail: object | None = None
+    latest_fail_at = -1.0
+    latest_done: object | None = None
+    latest_done_at = -1.0
+    for task in tasks:
+        status = str(getattr(task, "status", "") or "")
+        if status in {"", "running", "killed"}:
+            continue
+        finished = float(getattr(task, "finished_at", 0) or 0)
+        age = now - finished
+        if finished <= 0 or age < 0 or age > _CATCH_UP_SECONDS:
+            continue
+        output = str(getattr(task, "output", "") or "")
+        code = getattr(task, "exit_code", None)
+        if _task_failed(status, code, output):
+            if finished > latest_fail_at:
+                latest_fail = task
+                latest_fail_at = finished
+        elif age <= _CONTINUE_SECONDS and finished > latest_done_at:
+            latest_done = task
+            latest_done_at = finished
+    if latest_done is not None and latest_done_at >= latest_fail_at:
+        return latest_done
+    return latest_fail
+
+
 class LiveVoiceSession:
     """One caller. Push PCM, then iterate events until ``close``."""
 
@@ -256,7 +379,10 @@ class LiveVoiceSession:
         self._pending_plans: set[str] = set()
         self._tool_listener: object | None = None
         self._media_listener: object | None = None
+        self._task_start_listener: object | None = None
         self._shown_media: set[str] = set()
+        self._reported_tasks: set[str] = set()
+        self._task_reports: list[tuple[str, str]] = []
         self._subscribers: list[asyncio.Queue[VoiceEvent | None]] = []
         self._story: list[VoiceEvent] = []
         self._tool_events: dict[str, VoiceEvent] = {}
@@ -270,6 +396,7 @@ class LiveVoiceSession:
         # Custom agent bound to this dialogue (Agents tab). Voice turns carry no
         # ``say`` payload, so the binding lives on the session.
         self.run_agent = ""
+        self._recap = ""
         try:
             self._watch_tools()
         except Exception:
@@ -278,6 +405,11 @@ class LiveVoiceSession:
             self._watch_media()
         except Exception:
             logger.exception("Voice session could not watch generated media")
+        try:
+            asyncio.get_running_loop().create_task(self._catch_up_background_tasks())
+        except RuntimeError:
+            pass
+        self._schedule_recap()
         try:
             from core.voice.skill_notice import bind_session
 
@@ -336,12 +468,14 @@ class LiveVoiceSession:
         shown: str = "",
         *,
         run_agent: str = "",
+        echo: bool = True,
     ) -> None:
         """Start a turn from typed text. The microphone is not required.
 
         ``shown`` is the chat line. ``text`` is what the agent reads, including
         a vision description of attached photos. ``run_agent`` binds a custom
-        agent from the Agents tab to this turn.
+        agent from the Agents tab to this turn. ``echo`` false keeps an
+        internal wake-up out of the user transcript.
         """
         cleaned = text.strip()
         if not cleaned or self._closed:
@@ -360,6 +494,7 @@ class LiveVoiceSession:
             text=cleaned,
             shown=(shown or "").strip(),
             run_agent=run_agent or None,
+            echo=echo,
         )
 
     def decide_plan(self, review_id: str, choice: str, feedback: str = "") -> bool:
@@ -480,10 +615,18 @@ class LiveVoiceSession:
 
         An event cannot land in both the snapshot and the live queue.
         """
+        path = self.current_workspace()
         with self._fanout:
             queue: asyncio.Queue[VoiceEvent | None] = asyncio.Queue()
             self._subscribers.append(queue)
-            return queue, self._replay_unlocked()
+            items = self._replay_unlocked()
+        if path:
+            items.append(VoiceEvent(type="cue", text=path, state="workspace"))
+        recap = self._current_recap()
+        if recap:
+            items.append(VoiceEvent(type="cue", text=recap, state="recap"))
+        self._schedule_recap()
+        return queue, items
 
     def unsubscribe(self, queue: asyncio.Queue[VoiceEvent | None]) -> None:
         with self._fanout:
@@ -494,10 +637,106 @@ class LiveVoiceSession:
         self.unsubscribe(queue)
         self.save_story()
 
+    def current_workspace(self) -> str:
+        """Directory this dialogue is using. Empty when it is not a real folder."""
+        from pathlib import Path
+
+        profile = str(getattr(self.hooks, "_profile", "") or "").strip()
+        conversation = (self.conversation_id or "").strip()
+        pinned = ""
+        if profile and conversation:
+            try:
+                from core.sdd.change_workspace import overlay_workspace_root
+
+                pinned = str(overlay_workspace_root(profile, conversation) or "")
+            except Exception:
+                logger.debug("dialogue workspace lookup failed", exc_info=True)
+        raw = pinned
+        if not raw:
+            agent = getattr(self.hooks, "_agent", None)
+            config = getattr(agent, "config", None)
+            raw = str(getattr(config, "workspace_root", "") or "") if config is not None else ""
+        if not raw:
+            return ""
+        try:
+            path = Path(raw).expanduser()
+        except (OSError, RuntimeError, ValueError):
+            return ""
+        if not path.is_dir():
+            return ""
+        try:
+            return str(path.resolve())
+        except (OSError, RuntimeError, ValueError):
+            return str(path)
+
+    def announce_workspace(self) -> str:
+        """Tell the open chat which directory to show. Not a transcript line."""
+        path = self.current_workspace()
+        if not path or self._closed:
+            return path
+        self._emit_now(
+            VoiceEvent(type="cue", text=path, state="workspace"),
+            remember=False,
+        )
+        return path
+
+    def _current_recap(self) -> str:
+        """Saved sentence for this chat. Empty until one has been written."""
+        if self._recap:
+            return self._recap
+        from core.runtime.session_recap import cached_recap
+
+        profile = str(getattr(self.hooks, "_profile", "") or "default")
+        text = cached_recap(profile, self.conversation_id)
+        if text:
+            self._recap = text
+        return text
+
+    def _schedule_recap(self) -> None:
+        task = getattr(self, "_recap_task", None)
+        if task is not None and not task.done():
+            return
+        try:
+            self._recap_task = asyncio.get_running_loop().create_task(self._refresh_recap())
+        except RuntimeError:
+            pass
+
+    async def _refresh_recap(self) -> None:
+        """One sentence about this chat. It is a footnote, not a transcript line."""
+        agent = getattr(self.hooks, "_agent", None)
+        if agent is None or self._closed:
+            return
+        cid = self.conversation_id
+        try:
+            history = await agent.get_conversation_history(cid, limit=24)
+        except Exception:
+            return
+        from core.runtime.session_recap import recap_for_messages
+
+        profile = str(getattr(self.hooks, "_profile", "") or "default")
+        text = await recap_for_messages(
+            getattr(agent, "client", None),
+            str(getattr(agent, "model", "") or ""),
+            history,
+            profile=profile,
+            conversation_id=cid,
+        )
+        if not text or self._closed or self.conversation_id != cid or text == self._recap:
+            return
+        self._recap = text
+        self._emit_now(VoiceEvent(type="cue", text=text, state="recap"), remember=False)
+
     def replay(self) -> list[VoiceEvent]:
         """Chat, pictures, and a tool that is still waiting for this user."""
+        path = self.current_workspace()
         with self._fanout:
-            return self._replay_unlocked()
+            items = self._replay_unlocked()
+        if path:
+            items.append(VoiceEvent(type="cue", text=path, state="workspace"))
+        recap = self._current_recap()
+        if recap:
+            items.append(VoiceEvent(type="cue", text=recap, state="recap"))
+        return items
 
     def _replay_unlocked(self) -> list[VoiceEvent]:
         """Chat and a waiting tool. Old thinking states stay out of the replay."""
@@ -505,6 +744,8 @@ class LiveVoiceSession:
         mode = ""
         for event in self._story:
             if event.type in {"transcript", "agent", "media", "ask"}:
+                items.append(event)
+            elif event.type == "cue" and event.state == "tool":
                 items.append(event)
             elif event.type == "cue" and event.state == "mode" and event.text:
                 mode = event.text
@@ -532,7 +773,9 @@ class LiveVoiceSession:
             if not isinstance(row, dict):
                 continue
             kind = str(row.get("type") or "")
-            if kind not in {"transcript", "agent", "media", "ask"}:
+            if kind == "cue" and str(row.get("state") or "") != "tool":
+                continue
+            if kind not in {"transcript", "agent", "media", "ask", "cue"}:
                 continue
             self._append_story(
                 VoiceEvent(
@@ -543,6 +786,7 @@ class LiveVoiceSession:
                     tool_id=str(row.get("id") or ""),
                     tool_name=str(row.get("name") or ""),
                     tool_args=str(row.get("args") or ""),
+                    speaker=str(row.get("speaker") or ""),
                 )
             )
 
@@ -552,7 +796,8 @@ class LiveVoiceSession:
             return
         rows = []
         for event in self._story:
-            if event.type not in {"transcript", "agent", "media", "ask"}:
+            tool_cue = event.type == "cue" and event.state == "tool"
+            if event.type not in {"transcript", "agent", "media", "ask"} and not tool_cue:
                 continue
             row = {
                 "type": event.type,
@@ -561,9 +806,12 @@ class LiveVoiceSession:
                 "state": event.state,
                 "name": event.tool_name,
             }
+            if event.type == "ask" or tool_cue:
+                row["args"] = event.tool_args
             if event.type == "ask":
                 row["id"] = event.tool_id
-                row["args"] = event.tool_args
+            if event.speaker:
+                row["speaker"] = event.speaker
             rows.append(row)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -721,7 +969,9 @@ class LiveVoiceSession:
             force=True,
             replace_worktree=True,
         )
-        return str(root)
+        bound = str(root)
+        self.announce_workspace()
+        return bound
 
     def decide_ask(self, request_id: str, text: str) -> bool:
         """Return the desktop answer for an ask_user form."""
@@ -749,6 +999,7 @@ class LiveVoiceSession:
             from core.security.confirmation_events import ConfirmationRequestEvent
             from core.subagents.interaction_events import SubAgentQuestionEvent
 
+            self._show_result_media(event)
             if isinstance(event, SubAgentQuestionEvent):
                 cid = (event.conversation_id or "").strip()
                 if cid and cid not in {"default", self.conversation_id}:
@@ -831,42 +1082,171 @@ class LiveVoiceSession:
         bus.subscribe(on_event)
 
     def _watch_media(self) -> None:
-        """Show a generated image or video when its background task finishes."""
-        from core.runtime.agent_tasks import register_agent_task_listener
+        """Show files and report status when a background task of this chat runs."""
+        from core.runtime.agent_tasks import (
+            register_agent_task_listener,
+            register_agent_task_start_listener,
+        )
 
         def on_task(task: object) -> None:
             self._show_task_media(task)
+            self._report_finished_task(task)
+
+        def on_start(task: object) -> None:
+            self._note_task_started(task)
 
         self._media_listener = on_task
+        self._task_start_listener = on_start
         register_agent_task_listener(on_task)
+        register_agent_task_start_listener(on_start)
 
     def _unwatch_media(self) -> None:
         listener = self._media_listener
+        starter = self._task_start_listener
         self._media_listener = None
-        if listener is None:
+        self._task_start_listener = None
+        if listener is not None:
+            from core.runtime.agent_tasks import unregister_agent_task_listener
+
+            unregister_agent_task_listener(listener)
+        if starter is not None:
+            from core.runtime.agent_tasks import unregister_agent_task_start_listener
+
+            unregister_agent_task_start_listener(starter)
+
+    def _task_is_ours(self, task: object) -> bool:
+        if self._closed:
+            return False
+        profile = str(getattr(self.hooks, "_profile", "") or "")
+        if str(getattr(task, "profile", "") or "") != profile:
+            return False
+        return str(getattr(task, "conversation_id", "") or "") == self.conversation_id
+
+    def _note_task_started(self, task: object) -> None:
+        if not self._task_is_ours(task):
             return
-        from core.runtime.agent_tasks import unregister_agent_task_listener
+        label = str(getattr(task, "description", "") or getattr(task, "task_id", "") or "задача")
+        self._emit_now(VoiceEvent(type="trace", text=f"Задача выполняется: {label}"))
 
-        unregister_agent_task_listener(listener)
+    def _report_finished_task(self, task: object) -> None:
+        """Tell this chat when its background job finishes, and wake the agent."""
+        if not self._task_is_ours(task):
+            return
+        task_id = str(getattr(task, "task_id", "") or "")
+        if task_id and task_id in self._reported_tasks:
+            return
+        if task_id:
+            self._reported_tasks.add(task_id)
+        status = str(getattr(task, "status", "") or "")
+        code = getattr(task, "exit_code", None)
+        label = str(getattr(task, "description", "") or task_id or "задача")
+        output = str(getattr(task, "output", "") or "")
+        failed = _task_failed(status, code, output)
+        line = _task_status_line(label, status=status, code=code, output=output, failed=failed)
+        self._emit_now(VoiceEvent(type="trace", text=line))
+        if not _task_needs_agent(status=status, code=code, output=output, failed=failed):
+            return
+        from core.runtime.agent_tasks import format_agent_task_wakeup
 
-    def _show_task_media(self, task: object) -> None:
+        text = format_agent_task_wakeup(task)  # type: ignore[arg-type]
+        if failed:
+            text += (
+                "\n\nThe job failed. Tell the user what went wrong in one or two sentences, "
+                "then fix the cause and continue the request. "
+                "Do not repeat the same broken command unchanged."
+            )
+        elif _shown_media_file(output):
+            text += (
+                "\n\nThe image or video is already in the chat. "
+                "Do not call generate_image or generate_video again for this same prompt. "
+                "Continue whatever the user still asked for after this file. "
+                "If nothing remains, reply in one short sentence and stop."
+            )
+        if task_id:
+            _announced_task_ids.add(task_id)
+        busy = self._turn is not None and not self._turn.done()
+        if busy:
+            self._task_reports.append((text, line))
+            return
+        self.submit_text(text, echo=False)
+
+    def _schedule_task_reports(self) -> None:
+        if not self._task_reports or self._closed:
+            return
+
+        async def _later() -> None:
+            await asyncio.sleep(0)
+            if self._closed or not self._task_reports:
+                return
+            if self._turn is not None and not self._turn.done():
+                return
+            text, _line = self._task_reports.pop(0)
+            self.submit_text(text, echo=False)
+
+        try:
+            asyncio.get_running_loop().create_task(_later())
+        except RuntimeError:
+            logger.debug("No loop for a finished background task", exc_info=True)
+
+    async def _catch_up_background_tasks(self) -> None:
+        """A chat that reconnects still hears a job that fell while nobody was watching."""
+        await asyncio.sleep(0)
         if self._closed:
             return
         profile = str(getattr(self.hooks, "_profile", "") or "")
-        if str(getattr(task, "profile", "") or "") != profile:
+        if not profile:
             return
-        if str(getattr(task, "conversation_id", "") or "") != self.conversation_id:
+        try:
+            rows = _chat_tasks(profile, self.conversation_id)
+        except Exception:
+            logger.debug("Could not read background tasks for this chat", exc_info=True)
+            return
+        for task in rows:
+            if str(getattr(task, "status", "") or "") == "running":
+                self._note_task_started(task)
+        latest = _newest_recent_failure(rows, now=time.time())
+        if latest is None:
+            return
+        task_id = str(getattr(latest, "task_id", "") or "")
+        if task_id and task_id in _announced_task_ids:
+            return
+        self._report_finished_task(latest)
+
+    def _show_task_media(self, task: object) -> None:
+        if not self._task_is_ours(task):
             return
         self._show_saved(str(getattr(task, "output", "") or ""))
 
+    def _show_result_media(self, event: object) -> None:
+        """Show an image or video named by a tool result or the final reply."""
+        if self._closed:
+            return
+        try:
+            from core.agent_events import (
+                FinalResponseEvent,
+                ToolCallResultEvent,
+                ToolCodeDispatchResultEvent,
+            )
+
+            cid = str(getattr(event, "conversation_id", "") or "")
+            if cid != self.conversation_id:
+                return
+            if isinstance(event, (ToolCallResultEvent, ToolCodeDispatchResultEvent)):
+                self._show_saved(str(getattr(event, "result", "") or ""))
+            elif isinstance(event, FinalResponseEvent):
+                self._show_saved(event.content or "")
+        except Exception:
+            logger.exception("Voice session could not show a media file")
+
     def _show_saved(self, body: str) -> None:
-        from core.voice.media_shelf import saved_media, shelf
+        from pathlib import Path
+
+        from core.voice.media_shelf import named_media, shelf
 
         root = self._media_root()
-        if root is None:
-            return
-        for _kind, path in saved_media(body):
-            published = shelf.publish(path, root=root)
+        base = root if isinstance(root, Path) else None
+        for path in named_media(body):
+            published = shelf.publish(path, root=base)
             if published is None:
                 continue
             token, kind = published
@@ -1006,12 +1386,14 @@ class LiveVoiceSession:
             and self._story
             and self._story[-1].type == "agent"
             and not self._story[-1].final
+            and (self._story[-1].speaker or "") == (event.speaker or "")
         ):
             previous = self._story[-1]
             self._story[-1] = VoiceEvent(
                 type="agent",
                 text=previous.text + event.text,
                 final=event.final,
+                speaker=previous.speaker or event.speaker,
             )
             return
         self._story.append(event)
@@ -1065,7 +1447,12 @@ class LiveVoiceSession:
         if event.type not in {"transcript", "agent", "media", "cue"}:
             return
         self._append_story(event)
-        if event.type in {"transcript", "media"} or (event.type == "agent" and event.final):
+        tool_cue = event.type == "cue" and event.state == "tool"
+        if (
+            event.type in {"transcript", "media"}
+            or (event.type == "agent" and event.final)
+            or tool_cue
+        ):
             self.save_story()
 
     def _emit_now(self, event: VoiceEvent, *, remember: bool = True) -> None:
@@ -1170,6 +1557,7 @@ class LiveVoiceSession:
         text: str | None = None,
         shown: str = "",
         run_agent: str | None = None,
+        echo: bool = True,
     ) -> None:
         self._cancel.set()
         if self._turn is not None and not self._turn.done():
@@ -1179,7 +1567,14 @@ class LiveVoiceSession:
         # Voice turns have no payload: fall back to the agent bound to the dialogue.
         agent_name = self.run_agent if run_agent is None else run_agent
         self._turn = asyncio.create_task(
-            self._turn_body(pcm, cancel, text=text, shown=shown, run_agent=agent_name),
+            self._turn_body(
+                pcm,
+                cancel,
+                text=text,
+                shown=shown,
+                run_agent=agent_name,
+                echo=echo,
+            ),
             name="holix-voice-turn",
         )
 
@@ -1229,6 +1624,127 @@ class LiveVoiceSession:
                 await self._emit(VoiceEvent(type="level", text=str(int(self.detector.last_rms))))
         self._events.put_nowait(None)
 
+    async def _play_reply(
+        self,
+        text: str,
+        cancel: asyncio.Event,
+        *,
+        run_agent: str = "",
+        prefix: str = "",
+        speaker: str = "",
+    ) -> bool:
+        """Stream one agent reply. True means the turn was cancelled."""
+        from core.voice.speech import plain_speech, split_for_voice
+
+        pending = ""
+        prefixed = not prefix
+        # Keep the historical three-argument call unless an agent is bound:
+        # host-provided hook implementations may not know the new keyword.
+        if run_agent:
+            deltas = self.hooks.reply(text, self.conversation_id, cancel, run_agent=run_agent)
+        else:
+            deltas = self.hooks.reply(text, self.conversation_id, cancel)
+        async for delta in deltas:
+            if cancel.is_set() or self._closed:
+                return True
+            if isinstance(delta, VoiceCue):
+                self._arm_tool(delta)
+                await self._emit(
+                    VoiceEvent(
+                        type="cue",
+                        text=delta.value,
+                        state=delta.kind,
+                        tool_name=delta.name,
+                        tool_args=delta.detail,
+                    )
+                )
+                continue
+            if isinstance(delta, VoiceNote):
+                note = delta.text.strip()
+                if note:
+                    await self._emit(VoiceEvent(type="trace", text=note))
+                continue
+            pending += delta
+            display, speech, pending = split_for_voice(pending)
+            while display and not cancel.is_set():
+                if not prefixed:
+                    display = prefix + display
+                    prefixed = True
+                await self._emit(
+                    VoiceEvent(type="agent", text=display, final=False, speaker=speaker)
+                )
+                if speech:
+                    await self._speak(speech, cancel)
+                display, speech, pending = split_for_voice(pending)
+        if cancel.is_set() or self._closed:
+            return True
+        if pending.strip():
+            chunk = pending if prefixed else prefix + pending
+            prefixed = True
+            await self._emit(VoiceEvent(type="agent", text=chunk, final=False, speaker=speaker))
+            speech = plain_speech(pending)
+            if speech:
+                await self._speak(speech, cancel)
+        elif prefix and not prefixed:
+            await self._emit(
+                VoiceEvent(type="agent", text=prefix.rstrip(), final=False, speaker=speaker)
+            )
+        if cancel.is_set() or self._closed:
+            return True
+        await self._emit(VoiceEvent(type="agent", text="", final=True, speaker=speaker))
+        return False
+
+    def _pin_bot_chat(self, conversation_id: str) -> None:
+        """Use this bot's folder for the private chat. Empty falls back to the profile."""
+        from core.bots.chat import bot_id_from_chat
+        from core.bots.store import BotStore, bot_folder
+
+        profile = str(getattr(self.hooks, "_profile", "default") or "default").strip() or "default"
+        bot = BotStore(profile).get(bot_id_from_chat(conversation_id))
+        if bot is None:
+            return
+        folder = bot_folder(bot)
+        if folder:
+            self.pin_workspace(folder)
+            return
+        try:
+            self._pin_dialogue_workspace(conversation_id)
+            self.announce_workspace()
+        except Exception:
+            logger.debug("bot workspace pin failed", exc_info=True)
+
+    async def _turn_bot_group(self, text: str, cancel: asyncio.Event) -> None:
+        """Each bot in the group answers in its own bubble. The main agent does not."""
+        from core.bots.chat import group_from_chat, group_reply_prompts
+
+        profile = str(getattr(self.hooks, "_profile", "default") or "default").strip() or "default"
+        prompts = group_reply_prompts(profile, group_from_chat(self.conversation_id), text)
+        if not prompts:
+            await self._emit(
+                VoiceEvent(type="agent", text="В этой группе пока нет ботов.", final=True)
+            )
+        else:
+            for name, prompt, folder in prompts:
+                if cancel.is_set() or self._closed:
+                    return
+                if folder:
+                    self.pin_workspace(folder)
+                try:
+                    stopped = await self._play_reply(prompt, cancel, speaker=name)
+                except Exception as exc:
+                    logger.exception("group bot reply failed")
+                    await self._emit(
+                        VoiceEvent(type="agent", text=str(exc), final=True, speaker=name)
+                    )
+                    continue
+                if stopped:
+                    return
+        if cancel.is_set() or self._closed:
+            return
+        self.detector.reset()
+        self.state = "listening"
+        await self._emit(VoiceEvent(type="state", state="listening"))
+
     async def _turn_body(
         self,
         pcm: bytes,
@@ -1237,6 +1753,7 @@ class LiveVoiceSession:
         text: str | None = None,
         shown: str = "",
         run_agent: str = "",
+        echo: bool = True,
     ) -> None:
         from core.voice.session_scope import bind_voice_session, reset_voice_session
 
@@ -1256,53 +1773,24 @@ class LiveVoiceSession:
                 self.state = "listening"
                 await self._emit(VoiceEvent(type="state", state="listening"))
                 return
-            await self._emit(VoiceEvent(type="transcript", text=(shown or text), final=True))
-            from core.voice.speech import plain_speech, split_for_voice
+            if echo:
+                await self._emit(VoiceEvent(type="transcript", text=(shown or text), final=True))
+            from core.bots.chat import direct_prompt, is_bot_chat, is_group_chat
 
-            pending = ""
-            # Keep the historical three-argument call unless an agent is bound:
-            # host-provided hook implementations may not know the new keyword.
-            if run_agent:
-                deltas = self.hooks.reply(text, self.conversation_id, cancel, run_agent=run_agent)
-            else:
-                deltas = self.hooks.reply(text, self.conversation_id, cancel)
-            async for delta in deltas:
-                if cancel.is_set() or self._closed:
-                    return
-                if isinstance(delta, VoiceCue):
-                    self._arm_tool(delta)
-                    await self._emit(
-                        VoiceEvent(
-                            type="cue",
-                            text=delta.value,
-                            state=delta.kind,
-                            tool_name=delta.name,
-                            tool_args=delta.detail,
-                        )
-                    )
-                    continue
-                if isinstance(delta, VoiceNote):
-                    note = delta.text.strip()
-                    if note:
-                        await self._emit(VoiceEvent(type="trace", text=note))
-                    continue
-                pending += delta
-                display, speech, pending = split_for_voice(pending)
-                while display and not cancel.is_set():
-                    await self._emit(VoiceEvent(type="agent", text=display, final=False))
-                    if speech:
-                        await self._speak(speech, cancel)
-                    display, speech, pending = split_for_voice(pending)
-            if cancel.is_set() or self._closed:
+            if is_group_chat(self.conversation_id):
+                await self._turn_bot_group(text, cancel)
                 return
-            if pending.strip():
-                await self._emit(VoiceEvent(type="agent", text=pending, final=False))
-                speech = plain_speech(pending)
-                if speech:
-                    await self._speak(speech, cancel)
-            if cancel.is_set() or self._closed:
+            if is_bot_chat(self.conversation_id) and not run_agent:
+                self._pin_bot_chat(self.conversation_id)
+                wrapped = direct_prompt(
+                    str(getattr(self.hooks, "_profile", "default") or "default"),
+                    self.conversation_id,
+                    text,
+                )
+                if wrapped:
+                    text = wrapped
+            if await self._play_reply(text, cancel, run_agent=run_agent):
                 return
-            await self._emit(VoiceEvent(type="agent", text="", final=True))
             self.detector.reset()
             self.state = "listening"
             await self._emit(VoiceEvent(type="state", state="listening"))
@@ -1318,6 +1806,8 @@ class LiveVoiceSession:
             reset_voice_session(scope)
             if self._turn is asyncio.current_task():
                 self._tools_running = 0
+                self._schedule_task_reports()
+                self._schedule_recap()
 
     async def _speak(self, text: str, cancel: asyncio.Event) -> None:
         if self.text_only:

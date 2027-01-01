@@ -74,13 +74,32 @@ class AgentBackgroundTask:
         return max(0, int(end - self.started_at))
 
 
+_MEDIA_START_TITLE = re.compile(
+    r"^Background task started: id=\S+ — (?:"
+    r"image\b.*|video\b.*|"
+    r"Image generation\b.*|Video generation\b.*|"
+    r"Генерация изображения\b.*|Генерация видео\b.*"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _is_media_generation_start(content: str) -> bool:
+    """True for generate_image / generate_video, not a shell job in the background."""
+    text = content or ""
+    if "Когда изображение или видео будет готово" in text:
+        return True
+    return _MEDIA_START_TITLE.match(text.splitlines()[0].strip()) is not None
+
+
 def media_generation_already_started(messages: list[dict[str, Any]] | None) -> bool:
     """True after this user turn already started one image or video task.
 
-    A wake-up (``Background task `…``) is a new turn, so the model may continue
-    an open checklist, including another generation. Reflexion notes are still
-    skipped: a quality retry must not launch a second generation of a picture
-    that has not been delivered yet.
+    A shell command that only moved to the background does not count: the model
+    still has to tell the user it is running. A wake-up (``Background task `…``)
+    is a new turn, so the model may continue an open checklist, including
+    another generation. Reflexion notes are still skipped: a quality retry must
+    not launch a second generation of a picture that has not been delivered yet.
     """
     for msg in reversed(messages or []):
         if not isinstance(msg, dict):
@@ -92,7 +111,7 @@ def media_generation_already_started(messages: list[dict[str, Any]] | None) -> b
                 continue
             # A real user message or a finished-task wake-up starts a fresh turn.
             return False
-        if role == "tool" and content.startswith("Background task started:"):
+        if role == "tool" and _is_media_generation_start(content):
             return True
     return False
 
