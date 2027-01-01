@@ -43,6 +43,8 @@ TOOL_ALIASES: dict[str, str] = {
     "todowrite": "todo_write",
     "todo": "todo_write",
     "update_plan": "todo_write",
+    "find_skill": "skill_search",
+    "search_skills": "skill_search",
     "skill": "skill_view",
     "use_skill": "skill_view",
     "grep_files": "grep",

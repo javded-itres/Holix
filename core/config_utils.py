@@ -50,6 +50,19 @@ def is_self_refinement_enabled(cfg: Any, *, default: bool = False) -> bool:
     return bool(value)
 
 
+def clamp_refinement_steps(value: Any, *, default: int = 2) -> int:
+    """Desktop reflexion level: how many verification passes, from 1 to 10."""
+    try:
+        steps = int(value)
+    except (TypeError, ValueError):
+        steps = default
+    if steps < 1:
+        return 1
+    if steps > 10:
+        return 10
+    return steps
+
+
 def is_subagents_enabled(cfg: Any, *, default: bool = True) -> bool:
     """Return whether sub-agents are enabled (default on when unset)."""
     if cfg is None:
@@ -110,6 +123,7 @@ _LOCAL_SYSTEM_KEYS: frozenset[str] = frozenset(
         "enable_subagents",
         "enable_meta_agent",
         "enable_self_refinement",
+        "max_refinement_iterations",
         "agent_pipeline",
         "enable_evolution",
         "context_window",

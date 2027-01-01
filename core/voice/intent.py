@@ -29,8 +29,10 @@ Reply with one word: chat or react."""
 _REACT_COMMAND = re.compile(
     r"\b("
     r"найди|запусти|сделай|создай|посмотри|покажи|открой|"
-    r"удали|отправь|выполни|почини|исправь|запиши|напомни|"
+    r"удали|отправь|выполни|выполняй|продолжай|продолжи|почини|исправь|запиши|напомни|"
     r"поставь|скачай|перемести|переименуй|проверь|прочитай|сохрани|"
+    r"дорисуй|нарисуй|отрисуй|подключи|отключи|добавь|измени|поменяй|"
+    r"собери|анимируй|переделай|доделай|"
     r"позвони|набери|сфотографируй|сфоткай|"
     r"find|start|run|make|create|look|show|open|delete|remove|"
     r"send|execute|fix|remind|schedule|check|read|save"
@@ -43,6 +45,49 @@ _CHAT_COMMAND = re.compile(
     r"перескажи|обсуди|сравни|пофантазируй|вообрази|пошути|"
     r"think|imagine|tell|explain|describe|discuss|compare"
     r")\b",
+    re.IGNORECASE,
+)
+# A task, not small talk: «нужно сделать графику», «надо создать файл».
+_TASK = re.compile(
+    r"\b(?:нужно|надо|необходимо|пора|хочу)\b(?:\W+\w+){0,6}\W+\b(?:"
+    r"сделать|создать|запустить|найти|открыть|исправить|починить|"
+    r"написать|нарисовать|собрать|реализовать|добавить|скачать|установить|"
+    r"сгенерировать|поменять|изменить|записать|проверить|удалить|отправить|"
+    r"сделал|создал|нарисовал|написал"
+    r")\b",
+    re.IGNORECASE,
+)
+# A correction of work already asked for, checked after chat verbs so
+# «расскажи почему не выглядит» stays chat.
+_CORRECTION = re.compile(
+    r"(?:"
+    r"не\s+выгляд\w*|не\s+похож\w*|"
+    r"(?:опять\s+)?не\s+дела(?:ешь|ет|ете|л\b)|"
+    r"ничего\s+не\s+дела|"
+    r"долж\w*(?:\s+\S+){0,5}\s+(?!быть\b)\w+(?:ть|ти)\b"
+    r")",
+    re.IGNORECASE,
+)
+# «Приступай» after a request is an order to act, not a new chat topic.
+_PROCEED = re.compile(
+    r"^(?:приступай|приступи|начинай|начни|делай|займись|поехали|"
+    r"выполняй|выполни|продолжай|продолжи|"
+    r"вперёд|вперед|работай|go ahead|get started)(?:\b|[\s!.,]|$)",
+    re.IGNORECASE,
+)
+# The caller names the mode. This pins it, unlike a one-turn action verb.
+_MODE_REACT = re.compile(
+    r"(?:"
+    r"режим\w*\s+(?:действи\w*|react|реакта?)"
+    r"|(?:переключ\w*|включи|перейди)\w*(?:\s+\S+){0,4}\s+(?:действи\w*|react|реакта?)"
+    r")",
+    re.IGNORECASE,
+)
+_MODE_CHAT = re.compile(
+    r"(?:"
+    r"режим\w*\s+(?:разговор\w*|чат\w*|chat)"
+    r"|(?:переключ\w*|включи|перейди)\w*(?:\s+\S+){0,4}\s+(?:разговор\w*|чат\w*|chat)"
+    r")",
     re.IGNORECASE,
 )
 _YES = re.compile(
@@ -71,6 +116,18 @@ def parse_voice_mode(raw: str) -> str | None:
     return None
 
 
+def explicit_voice_mode(utterance: str) -> str | None:
+    """Return a mode the caller asked to pin. Action wins over a chat mention."""
+    text = (utterance or "").strip()
+    if not text:
+        return None
+    if _MODE_REACT.search(text):
+        return "react"
+    if _MODE_CHAT.search(text):
+        return "chat"
+    return None
+
+
 def command_voice_mode(utterance: str) -> str | None:
     """A known imperative decides the mode. An action verb wins over a chat verb."""
     text = (utterance or "").strip()
@@ -80,6 +137,12 @@ def command_voice_mode(utterance: str) -> str | None:
         return "react"
     if _CHAT_COMMAND.search(text):
         return "chat"
+    if _TASK.search(text):
+        return "react"
+    if _CORRECTION.search(text):
+        return "react"
+    if _PROCEED.match(text):
+        return "react"
     return None
 
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Generation queue** — `generation_queue` shows how many image and video jobs are waiting. `generate_image` and `generate_video` include that count when they start a background task, and the chat reply tells the user.
+
 ## 1.1.29 — 2026-12-30
 
 ### Added

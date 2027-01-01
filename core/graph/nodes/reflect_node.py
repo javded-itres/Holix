@@ -146,6 +146,18 @@ async def _persist_reflection(
         logger.debug("Failed to persist reflexion episode", exc_info=True)
 
 
+def _emit_reflexion_stage(agent: Any, conversation_id: str, message: str) -> None:
+    """One Reflexion stage for the chat. The page shows lines that start with «Рефлексия:»."""
+    if agent is None or not hasattr(agent, "emit"):
+        return
+    try:
+        from core.agent_events import ThinkingEvent
+
+        agent.emit(ThinkingEvent(message=message, conversation_id=conversation_id))
+    except Exception:
+        pass
+
+
 async def reflect_node(state: HolixGraphState, config: RunnableConfig) -> dict[str, Any]:
     """Evaluate draft final answer; request another ReAct pass when needed."""
     agent = get_agent_from_config(config)
@@ -176,11 +188,17 @@ async def reflect_node(state: HolixGraphState, config: RunnableConfig) -> dict[s
     )
     if reflection_count >= max_iter:
         logger.info("Reflexion: max iterations (%s) reached", max_iter)
+        _emit_reflexion_stage(
+            agent,
+            str(state.get("conversation_id") or "default"),
+            f"Рефлексия: лимит шагов ({max_iter}) — оставляю ответ",
+        )
         return {"needs_refinement": False}
 
     if not agent or not hasattr(agent, "client"):
         return {"needs_refinement": False}
 
+    conversation_id = str(state.get("conversation_id") or "default")
     user_input = str(state.get("user_input") or "")
     trajectory = _trajectory_summary(state)
     threshold = float(getattr(cfg, "refinement_quality_threshold", 0.7) or 0.7)
@@ -189,6 +207,11 @@ async def reflect_node(state: HolixGraphState, config: RunnableConfig) -> dict[s
         client=agent.client,
         model=getattr(agent, "model", None) or "",
         agent=agent,
+    )
+    _emit_reflexion_stage(
+        agent,
+        conversation_id,
+        f"Рефлексия: проверяю ответ, шаг {reflection_count + 1} из {max_iter}",
     )
     try:
         assessment = await meta.evaluate_response(
@@ -207,6 +230,15 @@ async def reflect_node(state: HolixGraphState, config: RunnableConfig) -> dict[s
         logger.warning("Reflexion evaluate failed: %s", exc)
         return {"needs_refinement": False}
 
+    if not getattr(assessment, "parsed", True):
+        logger.info("Reflexion: assessment unparsed, keeping the answer")
+        _emit_reflexion_stage(
+            agent,
+            conversation_id,
+            "Рефлексия: оценка не разобралась — оставляю ответ",
+        )
+        return {"needs_refinement": False}
+
     needs = bool(assessment.needs_refinement) or float(assessment.quality_score) < threshold
     # If score is high, trust it even if needs_refinement flag is noisy
     if float(assessment.quality_score) >= max(threshold, 0.85):
@@ -223,7 +255,6 @@ async def reflect_node(state: HolixGraphState, config: RunnableConfig) -> dict[s
     reflection_log = list(state.get("reflection_log") or [])
     reflection_log.append(entry)
 
-    conversation_id = str(state.get("conversation_id") or "default")
     await _persist_reflection(
         agent,
         conversation_id=conversation_id,
@@ -233,32 +264,16 @@ async def reflect_node(state: HolixGraphState, config: RunnableConfig) -> dict[s
         will_retry=needs,
     )
 
-    if agent and hasattr(agent, "emit"):
-        try:
-            from core.agent_events import ThinkingEvent
-
-            if needs:
-                agent.emit(
-                    ThinkingEvent(
-                        message=(
-                            f"Reflexion: quality {assessment.quality_score:.2f} "
-                            f"< {threshold:.2f} — retrying with self-feedback "
-                            f"({reflection_count + 1}/{max_iter})"
-                        ),
-                        conversation_id=conversation_id,
-                    )
-                )
-            else:
-                agent.emit(
-                    ThinkingEvent(
-                        message=(
-                            f"Reflexion: quality {assessment.quality_score:.2f} OK — finalizing"
-                        ),
-                        conversation_id=conversation_id,
-                    )
-                )
-        except Exception:
-            pass
+    areas = ", ".join(str(item) for item in (assessment.improvement_areas or [])[:2] if item)
+    area_note = f" ({areas})" if areas else ""
+    if needs:
+        stage = (
+            f"Рефлексия: качество {assessment.quality_score:.2f}{area_note} "
+            f"— переписываю ответ, шаг {reflection_count + 1} из {max_iter}"
+        )
+    else:
+        stage = f"Рефлексия: качество {assessment.quality_score:.2f}{area_note} — ответ подходит"
+    _emit_reflexion_stage(agent, conversation_id, stage)
 
     if not needs:
         logger.info(

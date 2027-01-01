@@ -397,7 +397,11 @@ async def run_graph_loop(
         )
         from core.runtime.agent_tasks import visible_background_final
 
-        final_text = visible_background_final(final_text, final_state.get("messages"))
+        final_text = visible_background_final(
+            final_text,
+            final_state.get("messages"),
+            tool_results=final_state.get("tool_results"),
+        )
         if at_cap and is_code_or_diff_dump(final_text):
             final_text = step_limit_reached_message(max_steps, step_count=step_count)
         if not getattr(agent, "_final_response_emitted", False):

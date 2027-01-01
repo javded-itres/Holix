@@ -126,7 +126,7 @@ class ToolRegistry:
         from core.tools.send_chat_files import SendChatFilesTool
         from core.tools.session_memory import ReadSessionTool, SearchSessionsTool
         from core.tools.session_search import SessionSearchTool
-        from core.tools.skills import SkillManageTool, SkillViewTool
+        from core.tools.skills import SkillManageTool, SkillSearchTool, SkillViewTool
         from core.tools.subagent_control import SubagentControlTool
         from core.tools.terminal import TerminalTool
         from core.tools.todo import TodoWriteTool
@@ -216,6 +216,7 @@ class ToolRegistry:
         self.register(ReadDocumentTool())
 
         # Skills (progressive disclosure + staged writes)
+        self.register(SkillSearchTool())
         self.register(SkillViewTool())
         self.register(SkillManageTool())
         from core.tools.workspace_holix import WorkspaceHolixTool

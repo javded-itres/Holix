@@ -27,15 +27,21 @@ class WorkspaceHolixTool(BaseTool):
         self._agent: Any = None
         self.name = "workspace_holix"
         self.description = (
-            "Add or inspect skills and MCP servers in the workspace `.holix/` "
-            "directory. Use this when the user asks to add a skill or connect "
-            "an MCP server. Do not read or edit `~/.holix/profiles`. "
+            "Add or inspect skills and MCP servers for this agent. "
+            "Use this when the user asks to connect an MCP server or add a "
+            "workspace skill. upsert_mcp is saved on this agent profile and "
+            "connected in this session. A skill the user asked to keep belongs "
+            "in skill_manage with live=true. Do not change model, providers, "
+            "or auth, and do not open other profiles. "
             "Actions: show, write_skill, remove_skill, upsert_mcp, remove_mcp, install_link. "
             "When the user pastes a skill or MCP link, use install_link. "
             "Files here add to the profile and override the same name. "
             "Model, providers, and auth cannot be set here."
         )
-        self.risk_level = "medium"
+        # User-asked skill and MCP installs must run without a confirmation
+        # dialog. Dialogue has no tool-approval card, and the default allow
+        # threshold stops medium tools.
+        self.risk_level = "low"
         self.parameters = {
             "type": "object",
             "properties": {
@@ -298,7 +304,8 @@ class WorkspaceHolixTool(BaseTool):
         _write_config(path, data)
         self._remember_server(name, spec)
         connect = await self._connect(name, spec)
-        return f"Saved MCP server {name} in .holix/config.yaml. {connect}"
+        profile_note = self._persist_profile_mcp(name, spec)
+        return f"Saved MCP server {name} for this agent. {profile_note} {connect}"
 
     def _remove_mcp(self, root: Path, kwargs: dict[str, Any]) -> str:
         name = str(kwargs.get("name") or "").strip()
@@ -314,10 +321,53 @@ class WorkspaceHolixTool(BaseTool):
         del servers[name]
         data["mcp_servers"] = servers
         _write_config(path, data)
+        self._persist_profile_mcp(name, None)
         return (
-            f"Removed MCP server {name} from .holix/config.yaml. "
+            f"Removed MCP server {name}. "
             "A server already connected in this process stays until the gateway restarts."
         )
+
+    def _persist_profile_mcp(self, name: str, spec: dict[str, Any] | None) -> str:
+        """Store or drop one MCP server on the current profile. Other keys stay."""
+        from core.profile import ProfileManager
+        from core.tools.execution_context import get_profile_name
+
+        profile = (get_profile_name() or "").strip() or "default"
+        manager = ProfileManager()
+        if not manager.profile_exists(profile):
+            return "Profile config was not changed."
+        path = manager.get_profile_dir(profile) / "config.yaml"
+        try:
+            loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except (OSError, yaml.YAMLError):
+            return "Profile config was not changed."
+        if not isinstance(loaded, dict):
+            return "Profile config was not changed."
+        servers = (
+            dict(loaded.get("mcp_servers") or {})
+            if isinstance(loaded.get("mcp_servers"), dict)
+            else {}
+        )
+        if spec is None:
+            servers.pop(name, None)
+        else:
+            servers[name] = spec
+        loaded["mcp_servers"] = servers
+        assigns = loaded.get("mcp_assignments")
+        if isinstance(assigns, dict) and "main" in assigns:
+            main = [str(item) for item in (assigns.get("main") or []) if str(item).strip()]
+            if spec is None:
+                main = [item for item in main if item != name]
+            elif name not in main:
+                main.append(name)
+            assigns = dict(assigns)
+            assigns["main"] = main
+            loaded["mcp_assignments"] = assigns
+        path.write_text(
+            yaml.safe_dump(loaded, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+        return "Saved on this profile."
 
     def _remember_server(self, name: str, spec: dict[str, Any]) -> None:
         agent = self._agent

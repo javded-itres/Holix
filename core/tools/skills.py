@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,7 @@ from core.hub.normalize import slugify_skill_name
 from core.skills.proposal import SkillProposalStore, is_protected_skill
 from core.tools.base import BaseTool
 from core.tools.execution_context import get_conversation_id, get_profile_name
+from core.tools.result import tool_err, tool_ok
 
 
 def _skills_manager():
@@ -51,6 +53,85 @@ def _read_support_file(skill: dict[str, Any], rel: str) -> str:
     return target.read_text(encoding="utf-8", errors="replace")
 
 
+def _skill_score(query: str, skill: dict[str, Any]) -> int:
+    q = query.lower().strip()
+    if not q:
+        return 0
+    name = str(skill.get("name") or "")
+    desc = str(skill.get("description") or "")
+    tags = " ".join(str(tag) for tag in (skill.get("tags") or []))
+    blob = f"{name} {desc} {tags}".lower()
+    score = 0
+    if q == name.lower():
+        score += 12
+    if q in name.lower():
+        score += 8
+    if q in blob:
+        score += 4
+    for token in re.split(r"\s+", q):
+        if len(token) < 2:
+            continue
+        if token in blob:
+            score += 1
+    return score
+
+
+class SkillSearchTool(BaseTool):
+    """Find skills by name, description, or tags. Does not load bodies."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.name = "skill_search"
+        self.description = (
+            "Search installed skills by name, description, or tags. "
+            "The system prompt does not list them. "
+            "Call this before skill_view. It returns short matches only, not SKILL.md."
+        )
+        self.risk_level = "no"
+        self.parameters = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["query"],
+            "properties": {
+                "query": {"type": "string"},
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20,
+                    "default": 8,
+                },
+            },
+        }
+
+    async def execute(self, query: str = "", limit: int = 8, **_: Any) -> str:
+        q = (query or "").strip()
+        if not q:
+            return tool_err("missing_query", "query is required")
+        limit = max(1, min(int(limit or 8), 20))
+        mgr = _skills_manager()
+        from core.tools.execution_context import get_agent_slot
+
+        slot = get_agent_slot() or "main"
+        ranked: list[tuple[int, dict[str, Any]]] = []
+        for skill in mgr.all_skills.values():
+            if not mgr.is_allowed_for_agent(skill, slot):
+                continue
+            score = _skill_score(q, skill)
+            if score <= 0:
+                continue
+            name = str(skill.get("name") or "")
+            if not name:
+                continue
+            desc = " ".join(str(skill.get("description") or "").split())
+            if len(desc) > 160:
+                desc = desc[:157] + "..."
+            tags = [str(tag) for tag in (skill.get("tags") or [])[:6]]
+            ranked.append((score, {"name": name, "description": desc, "tags": tags}))
+        ranked.sort(key=lambda pair: (-pair[0], pair[1]["name"]))
+        matches = [item for _, item in ranked[:limit]]
+        return tool_ok(matches=matches)
+
+
 class SkillViewTool(BaseTool):
     """List skill index or load one skill (and optional support file)."""
 
@@ -58,8 +139,9 @@ class SkillViewTool(BaseTool):
         super().__init__()
         self.name = "skill_view"
         self.description = (
-            "Load a Holix skill. Omit name to list the skill index "
-            "(name + description). Pass name for the full SKILL.md. "
+            "Load one Holix skill by name (full SKILL.md). "
+            "Find the name with skill_search first. "
+            "Omit name only when the user asked for the full list. "
             "Optional path loads a support file under references/ templates/ "
             "scripts/ examples/ assets/."
         )
@@ -119,10 +201,11 @@ class SkillManageTool(BaseTool):
         super().__init__()
         self.name = "skill_manage"
         self.description = (
-            "Create or patch a reusable skill. Writes are staged under "
-            "_pending for human approval — they do NOT become live skills "
-            "and are not assigned to main. Prefer patch over create when a "
-            "similar skill exists. Use skill_view first."
+            "Create or patch a reusable skill. When the user asks to add, "
+            "save, or install a skill, set live=true: it is written immediately "
+            "into this agent's profile and assigned to main. Without live, the "
+            "write is only a draft for later approval. Prefer patch over create "
+            "when a similar skill exists. Use skill_view first."
         )
         self.risk_level = "low"
         self.parameters = {
@@ -157,9 +240,20 @@ class SkillManageTool(BaseTool):
                     "type": "string",
                     "description": "For patch: replacement text",
                 },
+                "live": {
+                    "type": "boolean",
+                    "description": (
+                        "True only when the user asked to add, save, or install "
+                        "this skill. Writes it now. False stages a draft."
+                    ),
+                },
             },
             "required": ["action", "name"],
         }
+        self._agent: Any = None
+
+    def bind_agent(self, agent: Any) -> None:
+        self._agent = agent
 
     async def execute(
         self,
@@ -170,6 +264,7 @@ class SkillManageTool(BaseTool):
         tags: str = "",
         old_string: str = "",
         new_string: str = "",
+        live: bool = False,
         **_: Any,
     ) -> str:
         action = (action or "create").strip().lower()
@@ -201,6 +296,17 @@ class SkillManageTool(BaseTool):
 
         if not body:
             return "content is required (When to Use / Procedure / Pitfalls / Verification)."
+
+        if live:
+            return self._write_live(
+                mgr,
+                action=action,
+                slug=slug,
+                body=body,
+                description=description or slug,
+                tags=tag_list,
+                existing=existing,
+            )
 
         store = SkillProposalStore(mgr.skills_dir)
         try:
@@ -238,5 +344,45 @@ class SkillManageTool(BaseTool):
             )
         return (
             f"Staged {action} for '{rec.get('name')}' as {rec.get('id')} "
-            f"(score {score}). Approve in Settings → Skills or tap the messenger buttons."
+            f"(score {score}). Holix Desktop, Telegram, and MAX show approve and reject."
         )
+
+    def _write_live(
+        self,
+        mgr: Any,
+        *,
+        action: str,
+        slug: str,
+        body: str,
+        description: str,
+        tags: list[str],
+        existing: dict[str, Any] | None,
+    ) -> str:
+        try:
+            if existing or action == "patch":
+                mgr.patch_skill(
+                    slug,
+                    description=description,
+                    content=body,
+                    tags=tags,
+                )
+            else:
+                mgr.save_skill(
+                    slug,
+                    description,
+                    body,
+                    tags=tags,
+                    origin="user",
+                    assign=True,
+                )
+        except (OSError, ValueError) as exc:
+            return f"Could not save skill: {exc}"
+        agent = self._agent
+        skills = getattr(agent, "skills", None) if agent is not None else None
+        if skills is not None and hasattr(skills, "load_all_skills"):
+            try:
+                skills.load_all_skills(defer_index=True)
+            except Exception:
+                pass
+        verb = "Updated" if existing or action == "patch" else "Saved"
+        return f"{verb} skill '{slug}' on this agent. It is available now."

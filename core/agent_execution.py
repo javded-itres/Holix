@@ -74,7 +74,7 @@ async def run_agent_loop(
 
     messages, _was_compressed = await prepare_session(agent, user_input, conversation_id)
 
-    # Compact skill index (bodies load via skill_view)
+    # Skill catalog stays out of the prompt (skill_search, then skill_view).
     agent_slot = getattr(agent, "agent_slot", "main")
     skills_formatted = agent.skills.skills_prompt_block(user_input, agent_slot=agent_slot)
 

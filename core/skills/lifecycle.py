@@ -95,6 +95,7 @@ def announce_skill_proposal(
         "tier": tier,
         "auto_applied": auto,
         "locale": locale,
+        "conversation_id": str(rec.get("source_session") or ""),
         "settings_path": "/studio/settings?tab=profile&sub=skills",
     }
     if agent is not None and hasattr(agent, "emit"):

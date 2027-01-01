@@ -28,6 +28,16 @@ class MediaProviderError(RuntimeError):
     pass
 
 
+def _emit_status(on_status: Any, data: Any) -> None:
+    """Tell the caller about a create or poll payload. Never fails the job."""
+    if on_status is None or not isinstance(data, dict):
+        return
+    try:
+        on_status(data)
+    except Exception:
+        return
+
+
 def _with_generation(blob: MediaBlob, *, seed: int | None, size: str = "") -> MediaBlob:
     return MediaBlob(blob.data, blob.mime, blob.filename, blob.source_url, seed=seed, size=size)
 
@@ -119,16 +129,25 @@ async def generate_image(
     size: str | None = None,
     seed: int | None = None,
     references: list[ReferenceImage] | None = None,
+    on_status: Any | None = None,
 ) -> MediaBlob:
     transport = http or HttpxTransport()
     kind = provider.type.strip().lower()
     refs = list(references or [])
     if kind in {"openai_images", "openai", "dalle", "litellm", "litellm_images"}:
         return await _openai_images(
-            provider, prompt, transport, size=size, seed=seed, references=refs
+            provider,
+            prompt,
+            transport,
+            size=size,
+            seed=seed,
+            references=refs,
+            on_status=on_status,
         )
     if kind in {"http_json", "http"}:
-        return await _http_json(provider, prompt, transport, kind="image", references=refs)
+        return await _http_json(
+            provider, prompt, transport, kind="image", references=refs, on_status=on_status
+        )
     raise MediaProviderError(f"Unknown image provider type: {provider.type}")
 
 
@@ -140,6 +159,7 @@ async def generate_video(
     duration_s: int | None = None,
     seed: int | None = None,
     references: list[ReferenceImage] | None = None,
+    on_status: Any | None = None,
 ) -> MediaBlob:
     transport = http or HttpxTransport()
     kind = provider.type.strip().lower()
@@ -152,9 +172,12 @@ async def generate_video(
             duration_s=duration_s,
             seed=seed,
             references=refs,
+            on_status=on_status,
         )
     if kind in {"http_json", "http"}:
-        return await _http_json(provider, prompt, transport, kind="video", references=refs)
+        return await _http_json(
+            provider, prompt, transport, kind="video", references=refs, on_status=on_status
+        )
     raise MediaProviderError(f"Unknown video provider type: {provider.type}")
 
 
@@ -166,6 +189,7 @@ async def _openai_images(
     size: str | None,
     seed: int | None = None,
     references: list[ReferenceImage] | None = None,
+    on_status: Any | None = None,
 ) -> MediaBlob:
     if not provider.api_key:
         raise MediaProviderError(f"API key missing ({provider.api_key_env or 'api_key'})")
@@ -195,6 +219,7 @@ async def _openai_images(
     data = await _call_until_ready(
         lambda: http.post_json(url, headers=headers, json=body, timeout=None)
     )
+    _emit_status(on_status, data)
     blob = await _blob_from_payload(data, http, headers=headers, kind="image")
     if blob is not None:
         return _with_generation(blob, seed=seed, size=chosen_size)
@@ -221,6 +246,7 @@ async def _openai_images(
                 raise
             continue
         last = status if isinstance(status, dict) else {"raw": status}
+        _emit_status(on_status, last)
         err_state = str(last.get("status") or "").lower()
         if err_state in {"failed", "error", "cancelled"}:
             raise MediaProviderError(f"Image job failed: {json.dumps(last)[:400]}")
@@ -239,6 +265,7 @@ async def _openai_videos(
     duration_s: int | None,
     seed: int | None = None,
     references: list[ReferenceImage] | None = None,
+    on_status: Any | None = None,
 ) -> MediaBlob:
     if not provider.api_key:
         raise MediaProviderError(f"API key missing ({provider.api_key_env or 'api_key'})")
@@ -264,6 +291,7 @@ async def _openai_videos(
     data = await _call_until_ready(
         lambda: http.post_json(url, headers=headers, json=body, timeout=None)
     )
+    _emit_status(on_status, data)
     job_id = str(data.get("id") or data.get("generation_id") or "").strip()
     blob = await _video_blob(data, http, headers=headers, base=base, job_id=job_id)
     if blob is not None:
@@ -292,6 +320,7 @@ async def _openai_videos(
                 raise
             continue
         last = status if isinstance(status, dict) else {"raw": status}
+        _emit_status(on_status, last)
         _raise_if_video_failed(last)
         blob = await _video_blob(last, http, headers=headers, base=base, job_id=job_id)
         if blob is not None:
@@ -310,6 +339,7 @@ async def _http_json(
     *,
     kind: str,
     references: list[ReferenceImage] | None = None,
+    on_status: Any | None = None,
 ) -> MediaBlob:
     if provider.api_key_env and not provider.api_key:
         raise MediaProviderError(f"API key missing ({provider.api_key_env})")
@@ -330,6 +360,7 @@ async def _http_json(
     data = await _call_until_ready(
         lambda: http.post_json(url, headers=_auth_headers(provider), json=body, timeout=None)
     )
+    _emit_status(on_status, data)
     b64_path = str(provider.extra.get("b64_json_path") or "")
     url_path = str(provider.extra.get("url_json_path") or "")
     if b64_path:

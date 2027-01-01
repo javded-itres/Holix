@@ -11,7 +11,17 @@ from holix_media.tools import GenerateVideoTool
 
 
 @pytest.fixture(autouse=True)
-def _clear_tasks():
+def _clear_tasks(monkeypatch):
+    monkeypatch.setattr("holix_media.tools._QUEUE_WAIT_S", 0.0)
+    monkeypatch.setattr("holix_media.tools._profile_english", lambda _profile: False)
+
+    async def _no_remote(_providers):
+        return None
+
+    monkeypatch.setattr("holix_media.queue.read_provider_queue", _no_remote)
+    from holix_media.queue import clear_seen
+
+    clear_seen()
     get_agent_task_registry().clear()
     yield
     get_agent_task_registry().clear()
@@ -52,6 +62,7 @@ async def test_generate_video_returns_while_the_job_is_still_running(
     tool = GenerateVideoTool(config=cfg)
     result = await tool.execute(prompt="stormy shore", duration_s=5)
     assert result.startswith("Background task started:")
+    assert "Сейчас в очереди на генерацию: 1." in result
     assert "оно придёт в чат" in result
     assert "do not poll" not in result.lower()
     assert "send_chat_files" not in result

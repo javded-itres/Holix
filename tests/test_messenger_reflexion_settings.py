@@ -10,7 +10,9 @@ from cli.core import ProfileManager
 from core.di.runtime_config import HolixRuntimeConfig
 from integrations.messenger.reflexion_settings import (
     is_reflexion_enabled_for_host,
+    reflexion_settings_for_host,
     set_reflexion_enabled_for_host,
+    set_reflexion_for_host,
 )
 
 
@@ -52,6 +54,35 @@ def test_set_reflexion_enabled_persists_and_updates_agent(holix_home) -> None:
     assert agent.config.enable_self_refinement is False
     reloaded = ProfileManager().load_profile("alice")
     assert reloaded.enable_self_refinement is False
+
+
+def test_set_reflexion_steps_persists_and_clamps(holix_home) -> None:
+    mgr = ProfileManager()
+    mgr.create_profile("alice", inherit_global=False)
+    rt = HolixRuntimeConfig.from_settings().with_overrides(
+        enable_self_refinement=False,
+        max_refinement_iterations=2,
+        profile_name="alice",
+    )
+    agent = SimpleNamespace(config=rt)
+    host = SimpleNamespace(profile="alice", agent=agent)
+
+    saved = set_reflexion_for_host(host, enabled=True, steps=10)
+    assert saved == {"enabled": True, "steps": 10}
+    assert agent.config.max_refinement_iterations == 10
+    assert agent.config.enable_self_refinement is True
+    reloaded = ProfileManager().load_profile("alice")
+    assert reloaded.max_refinement_iterations == 10
+    applied = HolixRuntimeConfig.from_profile(reloaded)
+    assert applied.max_refinement_iterations == 10
+    assert applied.enable_self_refinement is True
+
+    saved = set_reflexion_for_host(host, steps=99)
+    assert saved["steps"] == 10
+    assert agent.config.enable_self_refinement is True
+    saved = set_reflexion_for_host(host, steps=0)
+    assert saved["steps"] == 1
+    assert reflexion_settings_for_host(host)["steps"] == 1
 
 
 def test_status_menu_includes_reflexion_button() -> None:

@@ -14,6 +14,7 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset(
     {
         "tool_search",
         "list_agent_tasks",
+        "skill_search",
         "skill_view",
         "skill_manage",
         "workspace_holix",
@@ -51,6 +52,7 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset(
         # Media tools are registered only when holix-media is configured.
         # They must be on the LLM list; tool_search does not surface them.
         "describe_media_model",
+        "generation_queue",
         "generate_image",
         "generate_video",
         # Registered only when the profile turns the matching block on.

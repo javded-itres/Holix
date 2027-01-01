@@ -13,6 +13,7 @@ When the user asks to **нарисуй**, **сгенерируй картинк�
 4. In TUI, never call `send_chat_files`. The Open link is already in the transcript.
 5. In Telegram/MAX, the file is sent when auto_send is on. If the tool result does not contain `Sent N file(s)`, call `send_chat_files` with the saved path.
 6. Never paste base64. Never claim the user received the file unless a messenger send was reported.
+7. When the tool says how many generations are in the queue, tell the user that number in the same reply. `generation_queue` reads the queue without starting a job.
 
 ## Hard rule: do not assemble video yourself
 

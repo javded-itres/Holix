@@ -10,8 +10,7 @@ from core.memory.vector_backend import open_vector_backend, uses_on_disk_chroma
 from core.skills.assignments import is_skill_allowed_for_agent
 from core.skills.paths import join_under, resolve_under_any
 
-# One-liners in the system prompt; extra skills stay behind skill_view().
-_SKILLS_PROMPT_CAP = 32
+# Names stay out of the system prompt. skill_search finds them; skill_view loads a body.
 _SKILL_DESC_LIMIT = 160
 
 
@@ -532,7 +531,7 @@ class SkillsManager:
         if not filepath.is_file():
             raise FileNotFoundError(name)
         current = self._load_skill_file(filepath) or dict(skill)
-        if description:
+        if description is not None:
             current["description"] = description
         if tags is not None:
             current["tags"] = tags
@@ -552,6 +551,39 @@ class SkillsManager:
             self.all_skills[name] = reloaded
             self._index_skill(reloaded)
         return filepath
+
+    def delete_skill(self, name: str) -> None:
+        """Delete a profile skill file. Workspace copies stay on disk."""
+        from core.hub.normalize import slugify_skill_name
+
+        name = slugify_skill_name(name)
+        if not name:
+            raise ValueError("invalid skill name")
+        if not self.all_skills:
+            self.load_all_skills(defer_index=True)
+        skill = self.all_skills.get(name)
+        if not skill:
+            raise FileNotFoundError(name)
+        try:
+            filepath = self._confine_skill_path(str(skill.get("filepath") or ""))
+        except ValueError:
+            filepath = self._profile_skill_path(name)
+        if not filepath.is_file():
+            filepath = self._profile_skill_path(name)
+        if not filepath.is_file():
+            raise FileNotFoundError(name)
+        root = self.skills_dir.resolve()
+        resolved = filepath.resolve()
+        if root != resolved and root not in resolved.parents:
+            raise ValueError("skill is outside the profile")
+        filepath.unlink()
+        self.all_skills.pop(name, None)
+        try:
+            from core.hub.slash_registry import rebuild_slash_registry
+
+            rebuild_slash_registry(self.skills_dir)
+        except Exception:
+            pass
 
     def update_skill_metrics(self, skill_name: str, success: bool) -> None:
         """Update skill usage metrics.
@@ -684,7 +716,7 @@ class SkillsManager:
             "",
             "Compact index only — no SKILL.md bodies. "
             "Call `skill_view(name)` before following a skill. "
-            "`skill_view()` with no name lists every installed skill. "
+            "Find a name with `skill_search` instead of reading this list into a turn. "
             "To save a procedure, call `skill_manage` "
             "(it stages a draft for approval — it does not write live skills).",
             "",
@@ -723,8 +755,8 @@ class SkillsManager:
         top_k: int = 5,
         cap: int | None = None,
     ) -> str:
-        """Index of skills allowed for *agent_slot*, with query-relevant names first."""
-        limit = _SKILLS_PROMPT_CAP if cap is None else cap
+        """Tell the model to search skills. Names and descriptions stay out of the prompt."""
+        del query, top_k, cap
         if not self.all_skills:
             self.load_all_skills(defer_index=True)
         allowed = [
@@ -734,51 +766,11 @@ class SkillsManager:
         ]
         if not allowed:
             return ""
-        allowed.sort(key=lambda s: str(s.get("name") or "").lower())
-        suggested = self.get_relevant_skills(
-            query or "",
-            top_k=top_k,
-            agent_slot=agent_slot,
-        )
-        suggested_names = [str(skill.get("name") or "") for skill in suggested if skill.get("name")]
-        descriptions = {
-            str(skill.get("name") or ""): str(skill.get("description") or "") for skill in suggested
-        }
-        try:
-            from types import SimpleNamespace
-
-            from core.decision.internal import promote_skill
-
-            picked = promote_skill(
-                SimpleNamespace(config=self._config),
-                query or "",
-                suggested_names,
-                descriptions,
-            )
-        except Exception:
-            picked = None
-        if picked:
-            suggested_names = [picked] + [name for name in suggested_names if name != picked]
-        catalog_total = len(allowed)
-        shown = allowed
-        if catalog_total > limit:
-            by_name = {str(s.get("name") or ""): s for s in allowed}
-            ordered: list[str] = []
-            for name in suggested_names:
-                if name in by_name and name not in ordered:
-                    ordered.append(name)
-                if len(ordered) >= limit:
-                    break
-            for skill in allowed:
-                name = str(skill.get("name") or "")
-                if name and name not in ordered:
-                    ordered.append(name)
-                if len(ordered) >= limit:
-                    break
-            shown = [by_name[n] for n in ordered if n in by_name][:limit]
-        shown_names = {str(s.get("name") or "") for s in shown}
-        return self.format_skills_for_prompt(
-            shown,
-            suggested_names=[n for n in suggested_names if n in shown_names],
-            catalog_total=catalog_total if catalog_total > len(shown) else None,
+        count = len(allowed)
+        noun = "skill" if count == 1 else "skills"
+        return (
+            "## Skills\n\n"
+            f"{count} installed {noun} are not listed in this prompt. "
+            "Call `skill_search` with a short query, then `skill_view(name)` "
+            "before following a procedure.\n"
         )

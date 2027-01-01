@@ -355,6 +355,12 @@ class HolixRuntimeConfig:
             overrides["enable_meta_agent"] = bool(profile.enable_meta_agent)
         if getattr(profile, "enable_self_refinement", None) is not None:
             overrides["enable_self_refinement"] = bool(profile.enable_self_refinement)
+        if getattr(profile, "max_refinement_iterations", None) is not None:
+            from core.config_utils import clamp_refinement_steps
+
+            overrides["max_refinement_iterations"] = clamp_refinement_steps(
+                profile.max_refinement_iterations
+            )
         if getattr(profile, "auto_session_doctor", None) is not None:
             overrides["auto_session_doctor"] = bool(profile.auto_session_doctor)
         if getattr(profile, "allow_adult_content", None) is not None:

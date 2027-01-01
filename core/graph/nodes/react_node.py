@@ -2055,7 +2055,7 @@ def _build_system_prompt_from_state(state: HolixGraphState, agent=None) -> str:
     if not isinstance(tools_desc, str):
         tools_desc = ""
 
-    # Compact skill index (bodies load via skill_view)
+    # Skill catalog stays out of the prompt (skill_search, then skill_view).
     skills_formatted = ""
     relevant_skills = state.get("relevant_skills", [])
     if agent and hasattr(agent, "skills"):

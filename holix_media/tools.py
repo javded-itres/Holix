@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
-from holix_media.config import MediaConfig, load_media_config
+from holix_media.config import MediaConfig, MediaProvider, load_media_config
 from holix_media.providers import generate_image, generate_video
 from holix_media.refs import ReferenceError, load_references
 from holix_media.store import save_blob
@@ -55,6 +56,8 @@ class GenerateImageTool(BaseTool):
             "Do not wait, poll, switch models, or tell the user it failed. "
             "You are woken with the file when it is ready. "
             "Do not call send_chat_files in TUI. If that tool errors, do not generate again. "
+            "The result says how many generations are in the queue. Tell the user that "
+            "number in the same reply. "
             "Before the first call, use describe_media_model and set only parameters it lists. "
             "When editing an existing image, pass that file in references and only the new "
             "change in prompt. The tool appends that change to the saved prompt and keeps the seed. "
@@ -142,6 +145,7 @@ class GenerateImageTool(BaseTool):
         auto = cfg.auto_send if send is None else bool(send)
         agent = self._agent
         subdir = cfg.output_subdir
+        on_status, noticed, holder = _queue_watch()
 
         async def _run() -> str:
             blob = await generate_image(
@@ -150,6 +154,7 @@ class GenerateImageTool(BaseTool):
                 size=chosen_size,
                 seed=chosen_seed,
                 references=refs,
+                on_status=on_status,
             )
             path = save_blob(blob, agent=agent, subdir=subdir)
             _remember_generation(
@@ -164,7 +169,14 @@ class GenerateImageTool(BaseTool):
             extra = await _maybe_send(str(path), "", auto_send=auto)
             return _format_saved("image", path, spec, blob, extra)
 
-        return await _start_media_task("image", text, _run)
+        return await _start_media_task(
+            "image",
+            text,
+            _run,
+            noticed=noticed,
+            holder=holder,
+            providers=_queue_providers(cfg),
+        )
 
 
 class GenerateVideoTool(BaseTool):
@@ -178,6 +190,8 @@ class GenerateVideoTool(BaseTool):
             "No timeout: Hailuo and similar models can take many minutes, and "
             "HTTP 502/503/504 are retried until the clip is saved. "
             "Do not wait, poll, switch models, or tell the user the backend is down. "
+            "The result says how many generations are in the queue. Tell the user that "
+            "number in the same reply. "
             "You are woken with the file when it is ready. "
             "Do not stitch images, install ffmpeg, or encode video in the shell."
         )
@@ -259,6 +273,7 @@ class GenerateVideoTool(BaseTool):
         auto = cfg.auto_send if send is None else bool(send)
         agent = self._agent
         subdir = cfg.output_subdir
+        on_status, noticed, holder = _queue_watch()
 
         async def _run() -> str:
             blob = await generate_video(
@@ -267,6 +282,7 @@ class GenerateVideoTool(BaseTool):
                 duration_s=duration_s,
                 seed=chosen_seed,
                 references=refs,
+                on_status=on_status,
             )
             path = save_blob(blob, agent=agent, subdir=subdir)
             _remember_generation(
@@ -281,10 +297,70 @@ class GenerateVideoTool(BaseTool):
             extra = await _maybe_send(str(path), "", auto_send=auto)
             return _format_saved("video", path, spec, blob, extra)
 
-        return await _start_media_task("video", text, _run)
+        return await _start_media_task(
+            "video",
+            text,
+            _run,
+            noticed=noticed,
+            holder=holder,
+            providers=_queue_providers(cfg),
+        )
 
 
-async def _start_media_task(kind: str, prompt: str, runner) -> str:
+# How long to wait for the provider's queue_ahead before answering from local tasks.
+_QUEUE_WAIT_S = 2.5
+
+
+def _queue_watch() -> tuple[Any, asyncio.Event, dict[str, int | None]]:
+    """Callback, event, and holder shared by the provider call and the start note."""
+    noticed: asyncio.Event = asyncio.Event()
+    holder: dict[str, int | None] = {"n": None}
+
+    def _on_status(payload: dict[str, Any]) -> None:
+        from holix_media.queue import count_from_job_payload, note_seen
+
+        count = count_from_job_payload(payload)
+        if count is None:
+            return
+        note_seen(count, "provider")
+        local = _local_media_count()
+        if local > count:
+            count = local
+        if holder["n"] is None:
+            holder["n"] = count
+            noticed.set()
+
+    return _on_status, noticed, holder
+
+
+def _queue_providers(cfg: MediaConfig) -> list[MediaProvider]:
+    return [*cfg.image_providers, *cfg.video_providers]
+
+
+def _local_media_count() -> int:
+    from holix_media.queue import running_media_tasks
+
+    return len(running_media_tasks())
+
+
+def _profile_english(profile: str) -> bool:
+    try:
+        from integrations.messenger.locale import messenger_locale
+
+        return messenger_locale(profile).lower().startswith("en")
+    except Exception:
+        return False
+
+
+async def _start_media_task(
+    kind: str,
+    prompt: str,
+    runner,
+    *,
+    noticed: asyncio.Event | None = None,
+    holder: dict[str, int | None] | None = None,
+    providers: list[MediaProvider] | None = None,
+) -> str:
     try:
         from core.runtime.agent_tasks import get_agent_task_registry
         from core.tools.execution_context import get_conversation_id, get_profile_name
@@ -310,10 +386,42 @@ async def _start_media_task(kind: str, prompt: str, runner) -> str:
     )
     if isinstance(launched, str):
         return launched
+    count = await _queue_count(noticed, holder, providers or [])
+    english = _profile_english(profile)
+    from holix_media.queue import queue_sentence
+
+    sentence = queue_sentence(count, english=english)
     return (
-        f"Background task started: id={launched.task_id} — {launched.description}. "
-        "Когда изображение или видео будет готово, оно придёт в чат."
+        f"Background task started: id={launched.task_id} — {launched.description}.\n"
+        f"{sentence}\n"
+        "Когда изображение или видео будет готово, оно придёт в чат.\n"
+        "Tell the user the queue sentence. Do not paste the Background task started line."
     )
+
+
+async def _queue_count(
+    noticed: asyncio.Event | None,
+    holder: dict[str, int | None] | None,
+    providers: list[MediaProvider],
+) -> int:
+    """Prefer this job's queue_ahead. Otherwise the GPU list, then local tasks."""
+    if noticed is not None and _QUEUE_WAIT_S > 0:
+        try:
+            await asyncio.wait_for(noticed.wait(), _QUEUE_WAIT_S)
+        except TimeoutError:
+            pass
+    if holder and holder.get("n") is not None:
+        return max(int(holder["n"]), 1)
+    from holix_media.queue import note_seen, read_provider_queue, recent_seen
+
+    gpu = await read_provider_queue(providers)
+    local = _local_media_count()
+    if gpu is not None:
+        count = max(gpu.total, local, 1)
+        note_seen(count, "gpu")
+        return count
+    remembered = recent_seen()
+    return max(remembered or 0, local, 1)
 
 
 def _existing_same_prompt(prompt: str, profile: str, conversation_id: str) -> str | None:
@@ -392,6 +500,58 @@ def _format_saved(kind: str, path: Path, spec: Any, blob: Any, extra: str) -> st
         "In Telegram/MAX the file is sent when auto_send is on."
     )
     return "\n".join(lines)
+
+
+class GenerationQueueTool(BaseTool):
+    def __init__(self, *, config: MediaConfig, agent: Any | None = None) -> None:
+        super().__init__()
+        self._config = config
+        self._agent = agent
+        self.name = "generation_queue"
+        self.description = (
+            "Show the current image and video generation queue without starting a job. "
+            "Call this when the user asks how many generations are waiting or what is "
+            "in the queue. The first line is the number to tell the user. "
+            "generate_image and generate_video include the same number when they start."
+        )
+        self.risk_level = "low"
+        self.parameters = {"type": "object", "properties": {}}
+
+    async def execute(self, **_: Any) -> str:
+        from holix_media.queue import (
+            format_queue_report,
+            note_seen,
+            read_provider_queue,
+            recent_seen,
+            running_media_tasks,
+        )
+
+        cfg = _live_config(self._config)
+        try:
+            from core.tools.execution_context import get_profile_name
+
+            profile = get_profile_name() or "default"
+        except Exception:
+            profile = "default"
+        english = _profile_english(profile)
+        local = running_media_tasks()
+        gpu = await read_provider_queue(_queue_providers(cfg))
+        if gpu is not None:
+            count = max(gpu.total, len(local))
+            source = "gpu"
+            note_seen(count, "gpu")
+        else:
+            gpu = None
+            remembered = recent_seen()
+            if remembered is not None:
+                count = max(remembered, len(local))
+                source = "provider"
+            else:
+                count = len(local)
+                source = "holix"
+        return format_queue_report(
+            count=count, english=english, source=source, local=local, gpu=gpu
+        )
 
 
 class DescribeMediaModelTool(BaseTool):
@@ -490,6 +650,7 @@ def all_tools(*, config: MediaConfig | None = None, agent: Any | None = None) ->
     cfg = config or load_media_config()
     return [
         DescribeMediaModelTool(config=cfg, agent=agent),
+        GenerationQueueTool(config=cfg, agent=agent),
         GenerateImageTool(config=cfg, agent=agent),
         GenerateVideoTool(config=cfg, agent=agent),
     ]

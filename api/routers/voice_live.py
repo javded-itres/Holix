@@ -600,6 +600,11 @@ async def voice_live(ws: WebSocket) -> None:
                 )
             elif kind == "tool":
                 session.decide_tool(str(payload.get("id") or ""), bool(payload.get("allow")))
+            elif kind == "skill":
+                session.decide_skill(
+                    str(payload.get("id") or ""),
+                    bool(payload.get("approve")),
+                )
             elif kind == "ask":
                 session.decide_ask(str(payload.get("id") or ""), str(payload.get("text") or ""))
             elif kind == "workspace":
@@ -631,6 +636,8 @@ async def voice_live(ws: WebSocket) -> None:
                 await _handle_agents(ws, session, profile, payload, lock=send_lock)
             elif kind == "search":
                 await _handle_search(ws, profile, payload, lock=send_lock)
+            elif kind == "reflexion":
+                await _handle_reflexion(ws, profile, payload, lock=send_lock)
             elif kind == "todos":
                 await _handle_todos(ws, session, profile, payload, lock=send_lock)
             elif kind == "monitor":
@@ -939,6 +946,62 @@ async def _handle_monitor(
             )
             return
         await _agents_send(ws, lock, {"type": "monitor", "op": "stop", "ok": True, "text": text})
+        return
+
+
+def _reflexion_flag(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+async def _handle_reflexion(
+    ws: WebSocket,
+    profile: str,
+    payload: dict,
+    *,
+    lock: asyncio.Lock,
+) -> None:
+    """Desktop Reflexion switch and verification steps (1–10) over the voice socket."""
+    op = str(payload.get("op") or "").strip().lower()
+    from types import SimpleNamespace
+
+    from core.runtime.agent_sessions import get_agent_session
+    from integrations.messenger.reflexion_settings import (
+        reflexion_settings_for_host,
+        set_reflexion_for_host,
+    )
+
+    try:
+        agent = get_agent_session(profile)
+    except Exception:
+        agent = None
+    host = SimpleNamespace(profile=profile, agent=agent)
+    if op == "get":
+        current = reflexion_settings_for_host(host)
+        await _agents_send(ws, lock, {"type": "reflexion", "op": "info", **current})
+        return
+    if op == "save":
+        try:
+            enabled = payload.get("enabled", None)
+            steps = payload.get("steps", None)
+            saved = set_reflexion_for_host(
+                host,
+                enabled=None if enabled is None else _reflexion_flag(enabled),
+                steps=None if steps is None else steps,
+            )
+        except Exception as exc:
+            await _agents_send(
+                ws,
+                lock,
+                {"type": "reflexion", "op": "save", "ok": False, "text": _agent_error(exc)},
+            )
+            return
+        await _agents_send(
+            ws,
+            lock,
+            {"type": "reflexion", "op": "save", "ok": True, **saved},
+        )
         return
 
 
@@ -1316,7 +1379,7 @@ async def _send_event(ws: WebSocket, event: VoiceEvent) -> None:
         payload["name"] = event.tool_name
     if event.tool_args:
         payload["args"] = event.tool_args
-    if event.type in {"tool", "plan", "ask"}:
+    if event.type in {"tool", "plan", "ask", "skill"}:
         payload["id"] = event.tool_id
         payload["args"] = event.tool_args
     if event.type == "device":

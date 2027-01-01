@@ -301,8 +301,8 @@ _BODIES: dict[str, dict[str, str]] = {
             "(e.g. `coder: code`)."
         ),
         "skill": (
-            "`/skills` — list. The prompt only has a short index; the model "
-            "loads a body with `skill_view`.\n\n"
+            "`/skills` — list. The prompt does not include the catalog; "
+            "the model finds a skill with `skill_search` and loads it with `skill_view`.\n\n"
             "Install from Hub in TUI (`/hub`) or copy `SKILL.md` into "
             "`~/.holix/profiles/<profile>/data/skills/`.\n"
             "Assign per agent slot (`skill_assignments`) in TUI type manager.\n\n"
@@ -525,8 +525,8 @@ _BODIES: dict[str, dict[str, str]] = {
             "(например `coder: code`)."
         ),
         "skill": (
-            "`/skills` — список. В промпт попадает короткий индекс; тело "
-            "навыка модель читает через `skill_view`.\n\n"
+            "`/skills` — список. Каталог в промпт не кладётся: модель ищет "
+            "навык через `skill_search` и читает тело через `skill_view`.\n\n"
             "Hub в TUI (`/hub`) или файл `SKILL.md` в "
             "`~/.holix/profiles/<профиль>/data/skills/`.\n"
             "Назначение на слот агента (`skill_assignments`) — в TUI менеджере типов.\n\n"

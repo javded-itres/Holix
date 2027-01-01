@@ -193,6 +193,48 @@ def is_background_start_note(text: str | None) -> bool:
     return (text or "").strip().startswith("Background task started:")
 
 
+_QUEUE_LINE = re.compile(r"^(?:Сейчас в очереди на генерацию: \d+\.|Generation queue now: \d+\.)$")
+
+
+def generation_queue_notice(text: str | None) -> str:
+    """The user-facing queue sentence, if this text contains one."""
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if _QUEUE_LINE.match(stripped):
+            return stripped
+    return ""
+
+
+def _queue_notice_from_turn(
+    messages: list[Any] | None,
+    tool_results: list[Any] | None,
+) -> str:
+    """Queue sentence from this turn's tools. A wake-up is a different turn."""
+    if is_agent_task_wakeup(_latest_user_text(messages)):
+        return ""
+    for msg in reversed(messages or []):
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "")
+        content = str(msg.get("content") or "")
+        if role == "user":
+            if content.startswith("## Reflexion"):
+                continue
+            break
+        if role == "tool":
+            found = generation_queue_notice(content)
+            if found:
+                return found
+    for entry in reversed(tool_results or []):
+        if not isinstance(entry, dict):
+            continue
+        body = str(entry.get("result") or entry.get("content") or entry.get("full_result") or "")
+        found = generation_queue_notice(body)
+        if found:
+            return found
+    return ""
+
+
 def is_agent_task_wakeup(text: str | None) -> bool:
     """True for the hidden turn that delivers a finished task's output."""
     return (text or "").lstrip().startswith("Background task `")
@@ -236,11 +278,17 @@ def wakeup_user_report(text: str) -> str:
     return head
 
 
-def visible_background_final(final_text: str | None, messages: list[Any] | None) -> str:
-    """Hide a start note. Fill an empty wake-up from the task output."""
-    text = final_text or ""
-    if is_background_start_note(text):
-        text = ""
+def visible_background_final(
+    final_text: str | None,
+    messages: list[Any] | None,
+    tool_results: list[Any] | None = None,
+) -> str:
+    """Hide a start note. Keep the generation-queue sentence. Fill an empty wake-up."""
+    raw = final_text or ""
+    text = "" if is_background_start_note(raw) else raw
+    notice = generation_queue_notice(raw) or _queue_notice_from_turn(messages, tool_results)
+    if notice and notice not in text:
+        text = f"{text.rstrip()}\n\n{notice}".strip()
     user = _latest_user_text(messages)
     if is_agent_task_wakeup(user) and (not text.strip() or text.startswith("Фоновых задач нет")):
         report = wakeup_user_report(user)
@@ -257,7 +305,9 @@ def format_agent_task_block() -> str:
         "You receive `task_…` at once and a "
         "later wake-up that already contains the output. Do not poll `list_agent_tasks` "
         'while it runs, and do not paste the "Background task started" note into the '
-        "chat. When the wake-up arrives, tell the user the result in your own words.\n"
+        "chat. If that result says how many generations are in the queue, tell the "
+        "user that number in the same reply. When the wake-up arrives, tell the user "
+        "the result in your own words.\n"
         "Stop that job with `stop_agent_task` and its id. Do not `pkill` it.\n"
         "`list_agent_tasks` is only those jobs in this chat. A server that must stay up "
         "is `start_background_process` and `list_background_processes`, not "
@@ -362,6 +412,12 @@ class AgentTaskRegistry:
 
     def get(self, task_id: str) -> AgentBackgroundTask | None:
         return self._tasks.get((task_id or "").strip())
+
+    def list_running(self) -> list[AgentBackgroundTask]:
+        """Every task still running in this process, oldest first."""
+        rows = [task for task in self._tasks.values() if task.is_running()]
+        rows.sort(key=lambda task: task.started_at)
+        return rows
 
     def list_for(
         self,

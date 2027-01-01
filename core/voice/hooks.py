@@ -138,13 +138,24 @@ class AgentVoiceHooks:
         run_agent: str = "",
     ) -> AsyncIterator[str | VoiceNote | VoiceCue]:
         from core.runtime.executor import run_holix
+        from core.voice.intent import explicit_voice_mode
 
+        # «Переключись в режим действий» overrides a pinned chat for this turn and after.
+        pin = explicit_voice_mode(text)
         forced = str(getattr(self, "forced_mode", "") or "").strip().lower()
-        if forced in {"chat", "react", "plan_and_execute", "hybrid"}:
+        if pin in {"chat", "react"}:
+            self.forced_mode = pin
+            mode = pin
+        elif forced in {"chat", "react", "plan_and_execute", "hybrid"}:
             mode = forced
         else:
-            # Auto is Telegram's default: the full tool loop, not a tool-less chat.
-            mode = "react"
+            # Auto in a live call is a conversation. Actions still take the tool loop.
+            from core.voice.intent import voice_execution_mode
+
+            mode = await voice_execution_mode(self._agent, text, conversation_id)
+            if mode not in {"chat", "react", "plan_and_execute", "hybrid"}:
+                mode = "chat"
+        pinned = bool(pin)
         spoken = (_SPOKEN if mode == "chat" else _SPOKEN_ACTION) + text
         custom = _custom_agent(self._profile, run_agent, self._agent)
 
@@ -181,7 +192,7 @@ class AgentVoiceHooks:
                     skill_token = ec.skill_allowlist_scope(set(custom.skills))
             try:
                 async for piece in self._read_reply(
-                    run_holix, spoken, conversation_id, mode, cancel
+                    run_holix, spoken, conversation_id, mode, cancel, pin=pinned
                 ):
                     yield piece
             finally:
@@ -211,9 +222,10 @@ class AgentVoiceHooks:
         conversation_id: str,
         mode: str,
         cancel: asyncio.Event,
+        pin: bool = False,
     ) -> AsyncIterator[str | VoiceNote | VoiceCue]:
         yielded = False
-        yield VoiceCue(kind="mode", value=mode)
+        yield VoiceCue(kind="mode_pin" if pin else "mode", value=mode)
         async for event in run_holix(  # type: ignore[operator]
             self._agent,
             spoken,

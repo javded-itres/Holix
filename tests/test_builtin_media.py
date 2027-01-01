@@ -52,4 +52,5 @@ def test_registers_listed_provider_before_the_api_key_is_loaded(monkeypatch) -> 
     ext.register_tools(Reg(), agent=None)
     assert "generate_image" in names
     assert "describe_media_model" in names
+    assert "generation_queue" in names
     assert ext.augment_system_prompt("default")

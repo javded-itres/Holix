@@ -269,6 +269,23 @@ async def test_terminal_tool_blocks_dangerous_when_whitelist_off(
     assert "blocked" in out.lower() or "dangerous" in out.lower()
 
 
+def test_missing_settings_field_does_not_break_the_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Settings object from before this field must not crash the tool."""
+    from core.tools import terminal as terminal_mod
+
+    monkeypatch.delenv("HOLIX_TERMINAL_DANGEROUS_PATTERNS", raising=False)
+    monkeypatch.delenv("TERMINAL_DANGEROUS_PATTERNS", raising=False)
+
+    def _no_profile(_profile: str) -> dict[str, str]:
+        raise OSError("no profile env")
+
+    monkeypatch.setattr("core.env_loader.read_profile_env_map", _no_profile)
+    monkeypatch.setattr(terminal_mod, "settings", type("Settings", (), {})())
+    assert terminal_mod.dangerous_patterns_enabled() is True
+
+
 @pytest.mark.asyncio
 async def test_terminal_dangerous_guard_can_be_disabled(
     tmp_path,

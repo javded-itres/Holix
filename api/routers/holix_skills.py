@@ -28,6 +28,19 @@ class SkillPendingApproveRequest(BaseModel):
     assign: list[str] = Field(default_factory=list)
 
 
+class SkillCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=500)
+    content: str = Field(default="", max_length=200_000)
+    tags: list[str] = Field(default_factory=list, max_length=24)
+
+
+class SkillPatchRequest(BaseModel):
+    description: str | None = Field(default=None, max_length=500)
+    content: str | None = Field(default=None, max_length=200_000)
+    tags: list[str] | None = Field(default=None, max_length=24)
+
+
 class SkillPendingMergeRequest(BaseModel):
     target: str
 
@@ -39,6 +52,48 @@ def _skills_manager(config):
     mgr = SkillsManager(resolve_runtime_config(config))
     mgr.load_all_skills()
     return mgr
+
+
+def _clean_tags(tags: list[str] | None) -> list[str] | None:
+    if tags is None:
+        return None
+    cleaned: list[str] = []
+    for tag in tags:
+        text = str(tag).strip()[:40]
+        if text and text not in cleaned:
+            cleaned.append(text)
+        if len(cleaned) >= 24:
+            break
+    return cleaned
+
+
+def _skill_meta(skill: dict) -> dict:
+    from core.skills.quality import clamp_score, score_tier
+
+    score = clamp_score(skill.get("quality_score"))
+    tier = score_tier(score)
+    return {
+        "origin": str(skill.get("origin") or "").strip(),
+        "quality_score": score,
+        "tier": {
+            "id": tier["id"],
+            "label": tier["label_ru"],
+            "color": tier["color"],
+        },
+    }
+
+
+def _public_skill(name: str, skill: dict, *, content: bool) -> dict:
+    description = str(skill.get("description") or "")
+    row = {
+        "name": name,
+        "description": description if content else description[:200],
+        "tags": skill.get("tags") or [],
+        **_skill_meta(skill),
+    }
+    if content:
+        row["content"] = skill.get("content") or ""
+    return row
 
 
 @router.get("")
@@ -63,15 +118,47 @@ async def list_skills(
             continue
         skills.append(
             {
-                "name": name,
-                "description": (skill.get("description") or "")[:200],
-                "tags": skill.get("tags") or [],
+                **_public_skill(name, skill, content=False),
                 "assigned_agents": agents_for_skill(assigns, name),
             }
         )
         if len(skills) >= limit:
             break
     return {"skills": skills, "count": len(skills)}
+
+
+@router.post("")
+async def create_skill(
+    profile_id: str,
+    manager: FromDishka[ProfileManager],
+    body: SkillCreateRequest,
+    key_info: dict = Depends(verify_api_key),
+    x_holix_profile: str | None = Header(None),
+    x_holix_profile_key: str | None = Header(None, alias="X-Holix-Profile-Key"),
+):
+    from core.hub.normalize import slugify_skill_name
+
+    profile_access(profile_id, key_info, x_holix_profile, x_holix_profile_key)
+    _, config = load_existing_profile(manager, profile_id)
+    mgr = _skills_manager(config)
+    slug = slugify_skill_name(body.name)
+    if not slug:
+        raise HTTPException(status_code=400, detail="Некорректное имя скилла")
+    if slug in mgr.all_skills:
+        raise HTTPException(status_code=409, detail="Такой скилл уже есть")
+    try:
+        path = mgr.save_skill(
+            body.name,
+            body.description,
+            body.content,
+            tags=_clean_tags(body.tags) or [],
+            origin="user",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if path.stem != slug or slug not in mgr.all_skills:
+        raise HTTPException(status_code=409, detail="Похожий скилл уже есть")
+    return _public_skill(slug, mgr.all_skills[slug], content=True)
 
 
 @router.get("/search")
@@ -317,10 +404,64 @@ async def show_skill(
 
     assigns = agents_for_skill(getattr(config, "skill_assignments", {}) or {}, skill_name)
     return {
-        "name": skill_name,
-        "description": skill.get("description"),
-        "tags": skill.get("tags") or [],
-        "content": skill.get("content", ""),
+        **_public_skill(skill_name, skill, content=True),
         "assigned_agents": assigns,
         "yaml_agents": skill.get("agents") or skill.get("agent_roles"),
     }
+
+
+@router.patch("/{skill_name}")
+async def update_skill(
+    profile_id: str,
+    skill_name: str,
+    manager: FromDishka[ProfileManager],
+    body: SkillPatchRequest,
+    key_info: dict = Depends(verify_api_key),
+    x_holix_profile: str | None = Header(None),
+    x_holix_profile_key: str | None = Header(None, alias="X-Holix-Profile-Key"),
+):
+    profile_access(profile_id, key_info, x_holix_profile, x_holix_profile_key)
+    _, config = load_existing_profile(manager, profile_id)
+    mgr = _skills_manager(config)
+    try:
+        mgr.patch_skill(
+            skill_name,
+            description=body.description,
+            content=body.content,
+            tags=_clean_tags(body.tags),
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Скилл не найден") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    from core.hub.normalize import slugify_skill_name
+
+    slug = slugify_skill_name(skill_name)
+    skill = mgr.all_skills.get(slug)
+    if not skill:
+        raise HTTPException(status_code=404, detail="Скилл не найден")
+    return _public_skill(slug, skill, content=True)
+
+
+@router.delete("/{skill_name}")
+async def delete_skill(
+    profile_id: str,
+    skill_name: str,
+    manager: FromDishka[ProfileManager],
+    key_info: dict = Depends(verify_api_key),
+    x_holix_profile: str | None = Header(None),
+    x_holix_profile_key: str | None = Header(None, alias="X-Holix-Profile-Key"),
+):
+    profile_access(profile_id, key_info, x_holix_profile, x_holix_profile_key)
+    _, config = load_existing_profile(manager, profile_id)
+    mgr = _skills_manager(config)
+    try:
+        mgr.delete_skill(skill_name)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Скилл не найден") from exc
+    except ValueError as exc:
+        text = str(exc)
+        if "outside" in text:
+            text = "Этот скилл лежит вне профиля, его нельзя удалить отсюда."
+        raise HTTPException(status_code=400, detail=text) from exc
+    return {"ok": True}

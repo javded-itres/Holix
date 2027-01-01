@@ -129,6 +129,10 @@ async def test_reflect_node_accepts_high_quality() -> None:
 
     assert out["needs_refinement"] is False
     assert out.get("is_final") is not False or "is_final" not in out
+    stages = [call.args[0].message for call in agent.emit.call_args_list]
+    assert stages[0].startswith("Рефлексия: проверяю ответ")
+    assert stages[-1].startswith("Рефлексия: качество 0.92")
+    assert "ответ подходит" in stages[-1]
 
 
 @pytest.mark.asyncio
@@ -179,6 +183,51 @@ async def test_reflect_node_retries_on_low_quality() -> None:
     msgs = out["messages"]
     assert any("Reflexion" in str(m.get("content", "")) for m in msgs)
     agent.memory.episodic.store_episode.assert_awaited()
+    stages = [call.args[0].message for call in agent.emit.call_args_list]
+    assert any("переписываю ответ" in item for item in stages)
+    assert any(item.startswith("Рефлексия: проверяю ответ") for item in stages)
+
+
+@pytest.mark.asyncio
+async def test_reflect_node_keeps_answer_when_assessment_is_unparsed() -> None:
+    from core.graph.nodes.reflect_node import reflect_node
+
+    agent = MagicMock()
+    agent.config = SimpleNamespace(
+        enable_self_refinement=True,
+        max_refinement_iterations=3,
+        refinement_quality_threshold=0.7,
+    )
+    agent.client = MagicMock()
+    agent.model = "test-model"
+    agent.emit = MagicMock()
+    agent.memory = None
+
+    assessment = QualityAssessment(
+        quality_score=0.5,
+        needs_refinement=False,
+        reasoning="Could not parse quality assessment",
+        parsed=False,
+    )
+
+    with patch("core.graph.nodes.reflect_node.MetaAgent") as Meta:
+        Meta.return_value.evaluate_response = AsyncMock(return_value=assessment)
+        out = await reflect_node(
+            {
+                "final_response": "Пистолет собран, рукоять на месте.",
+                "user_input": "Сделай пистолет",
+                "messages": [],
+                "reflection_count": 0,
+                "max_refinement_iterations": 3,
+                "conversation_id": "c1",
+            },
+            {"configurable": {"_agent": agent}},  # type: ignore[arg-type]
+        )
+
+    assert out["needs_refinement"] is False
+    assert "is_final" not in out
+    stages = [call.args[0].message for call in agent.emit.call_args_list]
+    assert any("оставляю ответ" in stage for stage in stages)
 
 
 @pytest.mark.asyncio

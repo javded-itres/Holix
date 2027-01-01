@@ -9,7 +9,12 @@ import pytest
 from core.agent_events import AssistantDeltaEvent
 from core.graph.builder import _MODE_BUILDERS, build_holix_graph
 from core.graph.nodes.chat_node import chat_node
-from core.voice.intent import command_voice_mode, heuristic_voice_mode, parse_voice_mode
+from core.voice.intent import (
+    command_voice_mode,
+    explicit_voice_mode,
+    heuristic_voice_mode,
+    parse_voice_mode,
+)
 
 
 def test_chat_mode_graph_is_not_react() -> None:
@@ -17,6 +22,7 @@ def test_chat_mode_graph_is_not_react() -> None:
     compiled = build_holix_graph(execution_mode="chat")
     assert compiled._execution_mode == "chat"
     assert "react" not in compiled.get_graph().nodes
+    assert "reflect" in compiled.get_graph().nodes
 
 
 class _Stream:
@@ -84,7 +90,7 @@ async def test_chat_node_replies_once_without_tools() -> None:
 
 
 @pytest.mark.asyncio
-async def test_voice_reply_uses_react_tools_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_voice_reply_uses_chat_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     from core.voice.hooks import AgentVoiceHooks
     from core.voice.live import VoiceCue
 
@@ -98,8 +104,8 @@ async def test_voice_reply_uses_react_tools_by_default(monkeypatch: pytest.Monke
     monkeypatch.setattr("core.runtime.executor.run_holix", fake_run)
     hooks = AgentVoiceHooks(object(), profile="default")
     pieces = [piece async for piece in hooks.reply("привет", "voice", asyncio.Event())]
-    assert seen["mode"] == "react"
-    assert pieces[0] == VoiceCue(kind="mode", value="react")
+    assert seen["mode"] == "chat"
+    assert pieces[0] == VoiceCue(kind="mode", value="chat")
     assert pieces[1:] == ["Да."]
 
 
@@ -121,6 +127,29 @@ async def test_voice_reply_stays_chat_when_asked(monkeypatch: pytest.MonkeyPatch
     pieces = [piece async for piece in hooks.reply("привет", "voice", asyncio.Event())]
     assert seen["mode"] == "chat"
     assert pieces[0] == VoiceCue(kind="mode", value="chat")
+
+
+@pytest.mark.asyncio
+async def test_voice_reply_pins_react_when_asked_to_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.voice.hooks import AgentVoiceHooks
+    from core.voice.live import VoiceCue
+
+    seen: dict[str, object] = {}
+
+    async def fake_run(*args: object, **kwargs: object):
+        del args
+        seen["mode"] = kwargs.get("execution_mode")
+        yield AssistantDeltaEvent(content="Делаю.")
+
+    monkeypatch.setattr("core.runtime.executor.run_holix", fake_run)
+    hooks = AgentVoiceHooks(object(), profile="default")
+    hooks.forced_mode = "chat"
+    pieces = [
+        piece async for piece in hooks.reply("Выполняй в режиме React", "voice", asyncio.Event())
+    ]
+    assert seen["mode"] == "react"
+    assert hooks.forced_mode == "react"
+    assert pieces[0] == VoiceCue(kind="mode_pin", value="react")
 
 
 @pytest.mark.asyncio
@@ -166,6 +195,9 @@ def test_voice_mode_parser_and_fallback() -> None:
         "посмотри папку",
     ):
         assert command_voice_mode(utterance) == "react"
+    assert command_voice_mode("нужно сделать графику как в GTA 6") == "react"
+    assert command_voice_mode("приступай") == "react"
+    assert command_voice_mode("надо создать файл") == "react"
     assert command_voice_mode("позвони маме") == "react"
     assert command_voice_mode("сфотографируй стол") == "react"
     for utterance in (
@@ -176,7 +208,18 @@ def test_voice_mode_parser_and_fallback() -> None:
     ):
         assert command_voice_mode(utterance) == "chat"
     assert command_voice_mode("расскажи как найти") == "chat"
+    assert command_voice_mode("Выполняй") == "react"
+    assert command_voice_mode("Продолжай") == "react"
+    assert explicit_voice_mode("Выполняй в режиме React") == "react"
+    assert explicit_voice_mode("Выполняй действие в режиме действия") == "react"
+    assert explicit_voice_mode("переключись на разговор") == "chat"
+    assert explicit_voice_mode("Ты работаешь?") is None
     assert command_voice_mode("подумай и найди файл") == "react"
+    assert command_voice_mode("Он не выглядит как пистолет дорисуй его") == "react"
+    assert command_voice_mode("ты опять не делаешь") == "react"
+    assert command_voice_mode("Кувшин должен поднимать девушка и выливать масло") == "react"
+    assert command_voice_mode("расскажи почему он не выглядит") == "chat"
+    assert command_voice_mode("Ты работаешь?") is None
 
 
 @pytest.mark.asyncio
@@ -221,3 +264,10 @@ async def test_action_and_chat_commands_skip_the_model() -> None:
     )
     assert await voice_execution_mode(agent, "Найди файл Взрыв", "voice") == "react"
     assert await voice_execution_mode(agent, "Расскажи про вулкан", "voice") == "chat"
+    assert (
+        await voice_execution_mode(agent, "нужно сделать графику как в GTA 6", "voice") == "react"
+    )
+    assert await voice_execution_mode(agent, "приступай", "voice") == "react"
+    assert await voice_execution_mode(agent, "расскажи как сделать", "voice") == "chat"
+    assert await voice_execution_mode(agent, "Выполняй", "voice") == "react"
+    assert await voice_execution_mode(agent, "Выполняй в режиме React", "voice") == "react"

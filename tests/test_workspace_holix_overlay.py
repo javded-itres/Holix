@@ -197,6 +197,14 @@ async def test_tool_writes_skill_and_mcp_without_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    home = tmp_path / "holix-home"
+    profile_dir = home / "profiles" / "default"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "config.yaml").write_text(
+        "profile_name: default\nmcp_servers: {}\napi_key: ${KEEP_ME}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOLIX_HOME", str(home))
     workspace = tmp_path / "ws"
     workspace.mkdir()
     from core.tools.workspace_holix import WorkspaceHolixTool
@@ -257,6 +265,10 @@ async def test_tool_writes_skill_and_mcp_without_profile(
     assert raw["mcp_servers"]["context7"]["command"] == "npx"
     assert raw["mcp_servers"]["context7"]["env"]["CONTEXT7_API_KEY"] == "secret-value"
     assert agent.config.mcp_servers["context7"]["command"] == "npx"
+    profile_raw = yaml.safe_load((profile_dir / "config.yaml").read_text(encoding="utf-8"))
+    assert profile_raw["mcp_servers"]["context7"]["command"] == "npx"
+    assert profile_raw["api_key"] == "${KEEP_ME}"
+    assert "secret-value" not in saved
     assert agent.config.mcp_assignments["main"] == ["fs", "context7"]
     assert agent.connected[0] == "context7"
 

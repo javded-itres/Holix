@@ -41,6 +41,7 @@ PLAN_MODE_ALLOWED: frozenset[str] = frozenset(
         "semantic_search",
         "session_goal",
         "workspace_snapshot",
+        "skill_search",
         "skill_view",
         "self_diagnose",
         "search_document",

@@ -1,4 +1,4 @@
-"""One-turn chat. No tools, no ReAct loop, no reflection."""
+"""One-turn chat. No tools and no ReAct loop. Reflexion may ask for another pass."""
 
 from __future__ import annotations
 

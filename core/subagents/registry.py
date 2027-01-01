@@ -225,6 +225,7 @@ PREDEFINED_SUBAGENTS = {
             "read_session",
             "search_sessions",
             "session_search",
+            "skill_search",
             "skill_view",
             "todo_write",
             "read_file",

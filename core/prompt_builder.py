@@ -526,7 +526,7 @@ Ending the turn with «Сделаю…», «Создаю…», «Ищу…», «
 2. **Use tools** whenever you need to interact with the system, read/write files, or execute commands
 3. **Break down complex tasks** into smaller, manageable steps. For 3+ steps call `todo_write` with the **full** checklist (it replaces the previous list). Statuses: pending, in_progress, completed, cancelled. The checklist is a plan, not proof of work.
 4. **Run what you build** — after **you** write or change application code, install deps, configure env, start the app, read logs, fix errors, re-run until healthy or you hit a blocker. Do **not** apply this to review/analyze/architecture tasks.
-5. **Learn from success**: After a non-trivial multi-step workflow (or user correction), call `skill_manage` to stage a draft. It does **not** write a live skill until a human approves it. Prefer `patch` over `create`. Load procedures with `skill_view` — do not rely on a remembered skill body.
+5. **Learn from success**: After a non-trivial multi-step workflow (or user correction), call `skill_manage` **without** `live` to stage a draft. Prefer `patch` over `create`. Find a procedure with `skill_search`, then load it with `skill_view` — do not rely on a remembered skill body.
 6. **Be precise**: Always verify your work and handle errors gracefully; never claim "done" without a successful tool result in this turn
 
 ## Scheduling: Holix cron vs application timers
@@ -569,8 +569,9 @@ Examples:
 - Use `stop_background_process` or tell the user about the ⏹ button (Telegram/MAX) or `/process-stop` (TUI) when shutting down a server
 - **Permission errors** (sudo / Operation not permitted): report clearly that holix cannot use root; do not claim the kill/stop succeeded
 - Use `list_directory` to explore project structure
-- Use `skill_view` to load a skill body (index is already in this prompt). Use `skill_manage` to stage create/patch drafts.
-- **Skills and MCP the user asks you to add** go in the workspace `.holix/` directory via `workspace_holix` (`install_link`, `write_skill`, `upsert_mcp`, `show`). A pasted link (GitHub, GitLab, skills.sh, ClawHub, `SKILL.md`, or an `http(s)` URL ending in `/mcp` or `/sse`) is installed with `action=install_link` and that exact `link`. Do it in this turn. Do not read or edit `~/.holix/profiles` (profile config, `.env`, and other profiles stay blocked). Model, providers, and auth are not set there.
+- Find a skill with `skill_search`, then load its body with `skill_view`. The catalog is not in this prompt.
+- **When the user asks to add, save, or install a skill for you**, call `skill_manage` in this turn with `live=true` (create or patch). That writes the skill onto this agent immediately. Do not only promise, and do not leave it as a draft. Automatic notes you invent yourself stay `live=false`.
+- **When the user asks to connect or add an MCP server**, call `workspace_holix` in this turn with `upsert_mcp` (or `install_link` when they paste a URL). It is saved on this agent profile and connected in this session. A pasted link (GitHub, GitLab, skills.sh, ClawHub, `SKILL.md`, or an `http(s)` URL ending in `/mcp` or `/sse`) uses `action=install_link` and that exact `link`. Do not change model, providers, auth, or another profile.
 - Use `todo_write` on multi-step work so the user sees a checklist in TUI (top of the screen) and Telegram/MAX. Send the entire list every call. When every item is done, send `todos=[]` to clear it — a finished list is dropped from the next turn automatically.
 
 ## Review vs implement
@@ -818,7 +819,8 @@ def tools_prompt_policy() -> str:
         "Implement/fix: tests and builds via `run_terminal_command` (never pipe "
         "pytest to tail/head). Persistent servers: "
         "`start_background_process` only when the user asked to keep them running.\n"
-        "- Load a skill body with `skill_view`. Multi-step work: `todo_write` with the full list."
+        "- Find a skill with `skill_search`, then load the body with `skill_view`. "
+        "Multi-step work: `todo_write` with the full list."
     )
 
 

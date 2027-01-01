@@ -278,6 +278,12 @@ class LiveVoiceSession:
             self._watch_media()
         except Exception:
             logger.exception("Voice session could not watch generated media")
+        try:
+            from core.voice.skill_notice import bind_session
+
+            bind_session(self)
+        except Exception:
+            logger.exception("Voice session could not watch skill proposals")
 
     def push_pcm(self, pcm: bytes) -> None:
         if pcm and not self._closed:
@@ -407,6 +413,49 @@ class LiveVoiceSession:
             return False
         choice = ConfirmationChoice.ALLOW_ONCE if allow else ConfirmationChoice.DENY
         return guard.resolve_confirmation(tool_id, choice)
+
+    def offer_skill(self, payload: dict) -> None:
+        """Show a skill proposal on this dialogue. Auto-applied skills are a note."""
+        from core.voice.skill_notice import skill_event_args
+
+        auto = bool(payload.get("auto_applied"))
+        self._emit_now(
+            VoiceEvent(
+                type="skill",
+                text=str(payload.get("description") or "").strip(),
+                state="auto" if auto else "pending",
+                tool_id=str(payload.get("proposal_id") or "").strip(),
+                tool_name=str(payload.get("name") or "").strip(),
+                tool_args=skill_event_args(payload),
+            )
+        )
+
+    def decide_skill(self, proposal_id: str, approve: bool) -> bool:
+        """Approve or reject a pending skill the dialogue page is showing."""
+        proposal_id = (proposal_id or "").strip()
+        if not proposal_id:
+            return False
+        from core.skills.decisions import decide_skill_proposal
+        from core.skills.lifecycle import resolve_skill_locale
+        from core.voice.skill_notice import session_profile
+
+        profile = session_profile(self) or "default"
+        try:
+            result = decide_skill_proposal(
+                profile,
+                proposal_id,
+                approve=bool(approve),
+                locale=resolve_skill_locale(profile),
+            )
+        except Exception as exc:
+            logger.warning("desktop skill decision failed", exc_info=True)
+            result = {"ok": False, "message": str(exc)}
+        message = str(result.get("message") or "").strip()
+        if message:
+            self._emit_now(
+                VoiceEvent(type="skill", text=message, state="done", tool_id=proposal_id)
+            )
+        return bool(result.get("ok"))
 
     @property
     def closed(self) -> bool:
@@ -626,6 +675,12 @@ class LiveVoiceSession:
             self._subscribers.clear()
         self._unwatch_media()
         self._unwatch_tools()
+        try:
+            from core.voice.skill_notice import unbind_session
+
+            unbind_session(self)
+        except Exception:
+            logger.debug("skill notice unbind failed", exc_info=True)
         self._deny_pending_tools()
         if self._stop_listen is not None and not self._stop_listen.done():
             self._stop_listen.cancel()

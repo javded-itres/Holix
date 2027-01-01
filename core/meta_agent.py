@@ -72,6 +72,10 @@ class QualityAssessment:
     # Reasoning (for debugging/logging)
     reasoning: str = ""
 
+    # False when the model reply was not a quality JSON object.
+    # The default score of 0.5 is then not a real low grade.
+    parsed: bool = True
+
 
 # System prompts — kept short (~200 tokens each)
 
@@ -392,4 +396,7 @@ Agent response: {response[:1000]}
         except (json.JSONDecodeError, ValueError):
             pass
 
-        return QualityAssessment(reasoning="Could not parse quality assessment")
+        return QualityAssessment(
+            reasoning="Could not parse quality assessment",
+            parsed=False,
+        )

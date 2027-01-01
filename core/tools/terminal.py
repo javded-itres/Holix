@@ -158,7 +158,9 @@ def dangerous_patterns_enabled() -> bool:
     for key in ("HOLIX_TERMINAL_DANGEROUS_PATTERNS", "TERMINAL_DANGEROUS_PATTERNS"):
         if key in os.environ:
             return _env_bool(os.environ.get(key), default=True)
-    return bool(settings.terminal_dangerous_patterns)
+    # Older Settings objects loaded before this field existed must not crash
+    # the terminal tool. The guard stays on unless it is turned off explicitly.
+    return bool(getattr(settings, "terminal_dangerous_patterns", True))
 
 
 def terminal_whitelist_extra() -> str:

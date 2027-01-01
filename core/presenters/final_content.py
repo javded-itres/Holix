@@ -220,7 +220,21 @@ def resolve_messenger_final_content(
     empty_message: str = MESSENGER_EMPTY_FINAL_RU,
 ) -> str:
     """Pick the best user-visible answer for Telegram/MAX delivery."""
-    from core.runtime.agent_tasks import is_background_start_note
+    from core.runtime.agent_tasks import generation_queue_notice, is_background_start_note
+
+    notice = generation_queue_notice(last_tool_result) or generation_queue_notice(content)
+    if recent_tool_results:
+        for entry in reversed(recent_tool_results):
+            if not isinstance(entry, dict):
+                continue
+            body = str(
+                entry.get("full_result") or entry.get("result") or entry.get("content") or ""
+            )
+            found = generation_queue_notice(body)
+            if found:
+                notice = found
+                break
+    notice = generation_queue_notice(content) or notice
 
     text = sanitize_assistant_visible_text(content or "")
     cleared_start = is_background_start_note(text)
@@ -249,6 +263,11 @@ def resolve_messenger_final_content(
     if is_unusable_final_tool_output(text):
         text = format_unusable_final(text)
 
+    if notice and notice not in text:
+        if text:
+            text = f"{text.rstrip()}\n\n{notice}"
+        elif media_start or cleared_start:
+            return notice
     if not text:
         if media_start or delivered_file or cleared_start:
             return ""
