@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from core.di.container import create_async_container, resolve_gateway_runtime_config
 from core.gateway.profile_registry import ProfileAgentRegistry
 from core.gateway.types import HostProfileName
+from core.plugins.hooks import register_host_bridge_hooks
 from dishka.integrations.fastapi import FromDishka, inject, setup_dishka
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -98,6 +99,19 @@ async def lifespan(app: FastAPI):
 
     asyncio.create_task(_warm_gateway(), name="holix-gateway-warm")
 
+    async def _open_bot_session(profile: str, conversation_id: str):
+        # Desktop sends 24000. A later join keeps this session's rate.
+        return await voice_live.session_for_profile(
+            container,
+            profile=profile or "default",
+            conversation_id=conversation_id,
+            sample_rate=24000,
+            confirm_tools=False,
+            autonomous=True,
+        )
+
+    register_host_bridge_hooks(open_bot_session=_open_bot_session)
+
     voice_server = None
     if settings.voice_audiosocket_port > 0:
         from core.voice.audiosocket import start_audiosocket_server
@@ -133,6 +147,7 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    register_host_bridge_hooks(open_bot_session=None)
     if voice_server is not None:
         voice_server.close()
         await voice_server.wait_closed()

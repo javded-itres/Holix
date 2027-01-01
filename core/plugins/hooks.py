@@ -28,6 +28,7 @@ ProfileCredentials = Callable[[str], str | None]
 WorkspaceOptions = Callable[[], dict[str, Any]]
 PinConversationWorkspace = Callable[..., dict[str, Any]]
 SkillNoticeTargets = Callable[[str, str], list[tuple[str, int]]]
+OpenBotSession = Callable[[str, str], Awaitable[Any]]
 
 
 @dataclass
@@ -85,6 +86,7 @@ class HostBridgeHooks:
     workspace_options: WorkspaceOptions | None = None
     pin_conversation_workspace: PinConversationWorkspace | None = None
     skill_notice_targets: list[SkillNoticeTargets] = field(default_factory=list)
+    open_bot_session: OpenBotSession | None = None
 
 
 companion_hooks = CompanionHooks()

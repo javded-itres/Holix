@@ -14,7 +14,7 @@
 
 - **Dialogue background shell** — a `run_terminal_command` that moves to the background no longer ends the live turn with an empty reply. Only `generate_image` and `generate_video` still close the step so a second generation is not started.
 
-- **Dialogue media paths** — a tool result or reply that names an existing image or video shows that file in the live chat from any directory. The page still loads it only through an unguessable token.
+- **Dialogue media paths** — a tool result or reply that names an existing image or video shows that file in the live chat from any directory, including a Windows drive path. The page still loads it only through an unguessable token.
 
 ### Added
 

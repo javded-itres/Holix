@@ -70,32 +70,19 @@ async def _open_bot_session(profile: str, conversation_id: str) -> tuple[Any, bo
     """Join the gateway dialogue. Tests do not start a real agent."""
     if "pytest" in sys.modules and os.environ.get("HOLIX_BOT_SESSION") != "1":
         return None
-    try:
-        from api.gateway import app
-    except Exception:
-        logger.debug("bot session has no gateway", exc_info=True)
-        return None
-    container = getattr(getattr(app, "state", None), "dishka_container", None)
-    if container is None:
-        return None
+    from core.plugins.hooks import host_bridge_hooks
     from core.voice.rooms import rooms
 
+    opener = host_bridge_hooks.open_bot_session
+    if opener is None:
+        return None
     created = False
 
     async def build() -> Any:
         nonlocal created
         created = True
-        from api.routers.voice_live import session_for_profile
-
         # Desktop sends 24000. A later join keeps this session's rate.
-        return await session_for_profile(
-            container,
-            profile=profile or "default",
-            conversation_id=conversation_id,
-            sample_rate=24000,
-            confirm_tools=False,
-            autonomous=True,
-        )
+        return await opener(profile or "default", conversation_id)
 
     try:
         session = await rooms.acquire(profile, "local", build, conversation_id)

@@ -17,13 +17,14 @@ from urllib.parse import unquote, urlparse
 
 _SAVED = re.compile(r"Saved (image|video):\s+(.+)", re.IGNORECASE)
 _EXT = r"(?:png|jpe?g|gif|webp|mp4|webm|mov|m4v)"
-# Absolute, home, or file:// path. Spaces only inside quotes.
+# Absolute, home, Windows drive, or file:// path. Spaces only inside quotes.
+_ROOT = r"(?:~|/|[A-Za-z]:[\\/])"
 _QUOTED = re.compile(
-    rf"""(?P<q>['"`])(?P<path>(?:file://)?(?:~|/)[^'"`\n]+?\.{_EXT})(?P=q)""",
+    rf"""(?P<q>['"`])(?P<path>(?:file://)?{_ROOT}[^'"`\n]+?\.{_EXT})(?P=q)""",
     re.IGNORECASE,
 )
 _BARE = re.compile(
-    rf"""(?P<path>(?:file://)?(?:~|/)[^\s'"`<>|*?\n]+?\.{_EXT})""",
+    rf"""(?P<path>(?:file://)?{_ROOT}[^\s'"`<>|*?\n]+?\.{_EXT})""",
     re.IGNORECASE,
 )
 _TOKEN = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
