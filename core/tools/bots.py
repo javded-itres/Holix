@@ -21,6 +21,8 @@ def bot_prompt_rule() -> str:
         "Bots that share a group also share one group chat. "
         "Pass workspace when the bot should work in its own folder. "
         "An empty workspace keeps the profile folder. "
+        "Pass agent with the name of an existing Agents-tab agent when the bot "
+        "should run as that agent. An empty agent uses the main dialogue agent. "
         "To check work, call `control_bot` with action status or list. "
         "Start and stop with `control_bot` action start or stop. "
         "The Bots tab in Desktop lists them."
@@ -40,7 +42,8 @@ def _public(row: dict[str, Any]) -> str:
     error = str(row.get("last_error") or "").strip()
     return (
         f"{row.get('name')} state={row.get('state')} schedule={row.get('schedule')} "
-        f"group={row.get('group') or '-'} last={row.get('last_status') or '-'} "
+        f"group={row.get('group') or '-'} agent={row.get('agent') or 'main'} "
+        f"last={row.get('last_status') or '-'} "
         f"at={row.get('last_run_at') or '-'} runs={row.get('run_count') or 0}"
         + (f" error={error}" if error else "")
         + (f" result={result}" if result else "")
@@ -98,6 +101,14 @@ class SaveBotTool(BaseTool):
                         "there. Empty keeps the profile folder. Omit to leave the saved folder."
                     ),
                 },
+                "agent": {
+                    "type": "string",
+                    "description": (
+                        "Name of an existing agent from the Agents tab. The bot uses that "
+                        "agent's instructions, skills, and tools. Empty means the main "
+                        "dialogue agent. Omit to leave the saved agent."
+                    ),
+                },
                 "start": {
                     "type": "boolean",
                     "description": "True only when the user asked to start the bot now.",
@@ -114,6 +125,7 @@ class SaveBotTool(BaseTool):
         group: str = "",
         start: bool | None = None,
         workspace: str | None = None,
+        agent: str | None = None,
     ) -> str:
         from core.bots.runner import kick_bot
         from core.bots.store import BotStore
@@ -127,6 +139,7 @@ class SaveBotTool(BaseTool):
                 group=group,
                 start=True if start else None,
                 workspace=workspace,
+                agent=agent,
             )
         except ValueError as exc:
             return f"Error: {exc}. A Holix profile was not created."
@@ -137,6 +150,7 @@ class SaveBotTool(BaseTool):
             f"Saved bot '{saved.get('name')}' on profile '{profile}'. "
             f"Schedule: {saved.get('schedule')}. Group: {saved.get('group') or 'none'}. "
             f"Folder: {saved.get('workspace') or 'profile'}. "
+            f"Agent: {saved.get('agent') or 'main'}. "
             f"State: {saved.get('state')}. "
             "It is in the Desktop Bots tab. A Holix profile was not created. "
             + (

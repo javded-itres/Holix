@@ -69,6 +69,30 @@ def bot_folder(bot: dict[str, Any] | None) -> str:
         return ""
 
 
+def bot_agent(bot: dict[str, Any] | None) -> str:
+    """Agents-tab slug this bot runs as. Empty means the main dialogue agent."""
+    if not bot:
+        return ""
+    return str(bot.get("agent") or "").strip().lower()
+
+
+def normalize_agent(value: str, *, profile: str) -> str:
+    """Known sub-agent name, or empty for the main agent."""
+    key = (value or "").strip().lower()
+    if not key:
+        return ""
+    from core.subagents.registry import list_available_subagents
+
+    known = {
+        str(item.get("name") or "").strip().lower()
+        for item in list_available_subagents(profile=profile)
+    }
+    if key not in known:
+        names = ", ".join(sorted(name for name in known if name))
+        raise ValueError(f"Unknown agent '{value}'. Available: {names}")
+    return key
+
+
 def normalize_schedule(value: str) -> str:
     """Cron expression. Empty becomes every 15 minutes."""
     raw = (value or "").strip()
@@ -123,11 +147,13 @@ class BotStore:
         group: str = "",
         start: bool | None = None,
         workspace: str | None = None,
+        agent: str | None = None,
         keep_id: str = "",
     ) -> dict[str, Any]:
         """Create or update. ``start=None`` keeps the previous running flag.
 
         ``workspace=None`` keeps the saved folder. An empty string clears it.
+        ``agent=None`` keeps the saved agent. An empty string uses the main agent.
         ``keep_id`` renames that bot instead of creating a second one.
         """
         orders = (brief or "").strip()
@@ -170,6 +196,7 @@ class BotStore:
                     "next_run_at": "",
                     "state": "stopped",
                     "workspace": "",
+                    "agent": "",
                 }
                 bots.append(current)
             current["name"] = bot_id
@@ -183,6 +210,10 @@ class BotStore:
                 current["workspace"] = normalize_workspace(workspace)
             elif not str(current.get("workspace") or "").strip():
                 current["workspace"] = ""
+            if agent is not None:
+                current["agent"] = normalize_agent(agent, profile=self.profile)
+            elif not str(current.get("agent") or "").strip():
+                current["agent"] = ""
             if start is True:
                 current["state"] = "running"
                 current["next_run_at"] = now

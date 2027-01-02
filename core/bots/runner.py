@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from core.bots.mail import post_message, recent_messages
-from core.bots.store import BotStore, bot_folder
+from core.bots.store import BotStore, bot_agent, bot_folder
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,9 @@ def build_bot_prompt(
                 "Commands start here. Do not switch to another folder.",
             ]
         )
+    chosen = bot_agent(bot)
+    if chosen:
+        lines.extend(["", f"Agent: {chosen}"])
     lines.extend(
         [
             "",
@@ -72,6 +75,45 @@ def build_bot_prompt(
         else:
             lines.append("- none")
     return "\n".join(lines).strip()
+
+
+async def _run_as_agent(
+    agent: Any,
+    prompt: str,
+    chat_id: str,
+    *,
+    profile: str,
+    agent_name: str,
+) -> str:
+    """One headless turn, with the chosen agent's prompt and tool bindings."""
+    from core.tools import execution_context as ec
+    from core.voice.hooks import _custom_agent
+
+    custom = _custom_agent(profile, agent_name, agent) if agent_name else None
+    persona_token = mcp_token = skill_token = None
+    if custom is not None:
+        persona = str(getattr(custom, "system_prompt", "") or "").strip()
+        if persona:
+            persona_token = ec.agent_persona_scope(persona)
+        servers = list(getattr(custom, "mcp_servers", None) or [])
+        if servers or not getattr(custom, "mcp_inherit", True):
+            mcp_token = ec.mcp_assignments_scope({"main": servers})
+        skills = list(getattr(custom, "skills", None) or [])
+        if skills or not getattr(custom, "skills_inherit", True):
+            skill_token = ec.skill_allowlist_scope(set(skills))
+    try:
+        return await agent.run(
+            user_input=prompt,
+            conversation_id=chat_id,
+            execution_mode="react",
+        )
+    finally:
+        if skill_token is not None:
+            ec.reset_skill_allowlist_scope(skill_token)
+        if mcp_token is not None:
+            ec.reset_mcp_assignments_scope(mcp_token)
+        if persona_token is not None:
+            ec.reset_agent_persona_scope(persona_token)
 
 
 def pin_bot_workspace(profile: str, conversation_id: str, folder: str) -> str:
@@ -211,7 +253,13 @@ async def run_bot(profile: str, bot_id: str, *, force: bool = False) -> str:
         bot["last_status"] = "running"
         store.save_row(bot)
         try:
-            played = await play_bot_turn(profile, chat_id, prompt, shown="Запуск по расписанию")
+            played = await play_bot_turn(
+                profile,
+                chat_id,
+                prompt,
+                shown="Запуск по расписанию",
+                run_agent=bot_agent(bot),
+            )
         except BotBusy:
             started = False
             return "busy"
@@ -241,10 +289,12 @@ async def run_bot(profile: str, bot_id: str, *, force: bool = False) -> str:
         runtime = resolve_runtime_config(config)
         runtime = replace(runtime, product_hosts=False)
         agent, container = await create_agent(runtime)
-        text = await agent.run(
-            user_input=prompt,
-            conversation_id=chat_id,
-            execution_mode="react",
+        text = await _run_as_agent(
+            agent,
+            prompt,
+            chat_id,
+            profile=profile,
+            agent_name=bot_agent(loaded),
         )
         result = str(text or "").strip()
         outcome = {"last_status": "ok", "last_result": result[:4000], "last_error": ""}

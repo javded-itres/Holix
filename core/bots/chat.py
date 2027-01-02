@@ -64,7 +64,7 @@ def direct_prompt(profile: str, conversation_id: str, user_text: str) -> str | N
     user = (user_text or "").strip()
     if not user or user.startswith("You are the bot "):
         return None
-    from core.bots.store import BotStore, bot_folder
+    from core.bots.store import BotStore, bot_agent, bot_folder
 
     bot = BotStore(profile).get(bot_id_from_chat(conversation_id))
     if bot is None:
@@ -73,6 +73,10 @@ def direct_prompt(profile: str, conversation_id: str, user_text: str) -> str | N
     if str(bot.get("group") or "").strip():
         group_line = " If a teammate should hear something on a later run, call bot_say."
     folder = bot_folder(bot)
+    agent_line = ""
+    chosen = bot_agent(bot)
+    if chosen:
+        agent_line = f"\nYou work as the agent {chosen}. Follow that agent's instructions."
     folder_line = ""
     if folder:
         folder_line = (
@@ -84,6 +88,7 @@ def direct_prompt(profile: str, conversation_id: str, user_text: str) -> str | N
         f"You are the bot {bot.get('name')}. "
         "The user is talking to you in your private chat.\n"
         f"Standing orders:\n{str(bot.get('brief') or '').strip()}"
+        f"{agent_line}"
         f"{folder_line}\n"
         "Answer the user. Do the work they ask when it fits these orders."
         f"{group_line}\n"
@@ -97,13 +102,14 @@ def group_reply_prompts(
     user_text: str,
     *,
     limit: int = 8,
-) -> list[tuple[str, str, str]]:
+) -> list[tuple[str, str, str, str]]:
     """One prompt per bot in the group, capped so one message cannot fan out forever.
 
     The third item is that bot's working directory, or empty for the profile folder.
+    The fourth item is the Agents-tab agent, or empty for the main dialogue agent.
     """
     from core.bots.mail import recent_messages
-    from core.bots.store import BotStore, bot_folder, slug_group
+    from core.bots.store import BotStore, bot_agent, bot_folder, slug_group
 
     label = slug_group(group)
     user = (user_text or "").strip()
@@ -118,10 +124,11 @@ def group_reply_prompts(
         )
     else:
         note_block = "- none"
-    prompts: list[tuple[str, str, str]] = []
+    prompts: list[tuple[str, str, str, str]] = []
     for row in rows[: max(0, limit)]:
         name = str(row.get("name") or row.get("id") or "bot")
         folder = bot_folder(row)
+        chosen = bot_agent(row)
         folder_line = ""
         if folder:
             folder_line = (
@@ -132,7 +139,12 @@ def group_reply_prompts(
         prompt = (
             f"You are the bot {name} in the group chat {label}.\n"
             f"Standing orders:\n{str(row.get('brief') or '').strip()}\n"
-            f"{folder_line}\n"
+            + (
+                f"You work as the agent {chosen}. Follow that agent's instructions.\n"
+                if chosen
+                else ""
+            )
+            + f"{folder_line}\n"
             f"Recent group notes:\n{note_block}\n\n"
             "The user wrote in the group chat. "
             "If the message asks you to act, do the work. "
@@ -141,7 +153,7 @@ def group_reply_prompts(
             "You may call bot_say to leave a note for later runs.\n"
             f"User: {user}"
         )
-        prompts.append((name, prompt, folder))
+        prompts.append((name, prompt, folder, chosen))
     return prompts
 
 
@@ -258,4 +270,4 @@ def announce_run(profile: str, bot: dict[str, Any], text: str, *, error: bool = 
     publish_chat_line(profile, bot_chat_id(bot_id), body)
     group = str(bot.get("group") or "").strip()
     if group and not error:
-        publish_chat_line(profile, group_chat_id(group), body[:800], speaker=name)
+        publish_chat_line(profile, group_chat_id(group), body, speaker=name)

@@ -936,7 +936,10 @@ class ActionGuard:
                     conversation_id=conversation_id,
                     subagent_name=subagent_name,
                 )
-                if voice_tools_need_approval():
+                # Desktop conversation ids are voice-*. The approval flag is a
+                # context var and does not always reach the tool task. Without
+                # this mark the page never shows the card and the run waits.
+                if voice_tools_need_approval() or str(conversation_id or "").startswith("voice"):
                     event.metadata["voice_ui"] = True
                 self._event_bus.emit(event)
                 logger.info(f"ActionGuard: emitted ConfirmationRequestEvent (id={confirmation_id})")

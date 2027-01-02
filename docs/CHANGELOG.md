@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 1.1.32 — 2027-01-02
+
+### Added
+
+- **Bot agent** — a bot can run as an existing agent from the Agents tab. The private chat, the group reply, and the scheduled run use that agent's instructions, skills, and tools. An empty choice keeps the main dialogue agent.
+
+- **Phone calendar and mail** — `device_action` can read the phone calendar and add an event after the system permission. Mail opens the system composer or the Mail app. The person confirms a new event and a sent letter. iOS does not let the app read the Mail inbox.
+
+- **Phone folder** — choosing a working folder on the phone no longer copies the files onto the gateway. The agent lists, searches, reads, and writes them on the phone with `device_action` `files` (`list`, `search`, `read`, `write`, `preview`, `open`).
+
+- **Calendar and mail** — the iPhone and the Mac use the system calendar and the system Mail composer. The person allows the calendar and confirms each letter. Apple does not let the app read the Mail inbox, Messages, or SMS.
+
+### Fixed
+
+- **Desktop tool approval** — a live Desktop chat shows the approval card. Voice conversations were waiting with no card because the approval flag did not reach the tool task.
+
+- **Bot group notes** — a scheduled result posted to the group chat is no longer cut after 800 characters.
+
 ## 1.1.31 — 2027-01-02
 
 ### Changed
