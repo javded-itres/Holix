@@ -397,6 +397,8 @@ class LiveVoiceSession:
         # ``say`` payload, so the binding lives on the session.
         self.run_agent = ""
         self._recap = ""
+        # Phone folder the person picked. It is not a directory on the gateway.
+        self._device_folder = ""
         try:
             self._watch_tools()
         except Exception:
@@ -637,8 +639,24 @@ class LiveVoiceSession:
         self.unsubscribe(queue)
         self.save_story()
 
+    def device_context(self) -> str:
+        """Tell the model that this chat's files stay on the phone."""
+        path = str(getattr(self, "_device_folder", "") or "").strip()
+        if not path:
+            return ""
+        return (
+            "Рабочая папка этого чата на телефоне, файлы на шлюз не копируются: "
+            f"{path}. Смотреть каталог, искать, читать и записывать только через "
+            "device_action action=files. op: list, search, read, write, preview, open, roots. "
+            "list, read, preview и open нужен path. search нужен path и query. "
+            "write нужен path и text. Файловые инструменты шлюза эту папку не видят."
+        )
+
     def current_workspace(self) -> str:
         """Directory this dialogue is using. Empty when it is not a real folder."""
+        device = str(getattr(self, "_device_folder", "") or "").strip()
+        if device:
+            return device
         from pathlib import Path
 
         profile = str(getattr(self.hooks, "_profile", "") or "").strip()
@@ -942,8 +960,12 @@ class LiveVoiceSession:
         self._audio.put_nowait(None)
         self._events.put_nowait(None)
 
-    def pin_workspace(self, raw: str) -> str:
-        """Use this directory for the current dialogue."""
+    def pin_workspace(self, raw: str, *, phone: bool = False) -> str:
+        """Use this directory for the current dialogue.
+
+        A phone folder is not a directory on the gateway. The files stay on
+        the phone, and the model reaches them through ``device_action``.
+        """
         from pathlib import Path
 
         from core.sdd.change_workspace import bind_active_project
@@ -951,6 +973,15 @@ class LiveVoiceSession:
         text = (raw or "").strip()
         if not text:
             return ""
+        if phone:
+            self._device_folder = text
+            try:
+                self._pin_dialogue_workspace(self.conversation_id)
+            except Exception:
+                logger.debug("phone workspace host pin failed", exc_info=True)
+            self.announce_workspace()
+            return text
+        self._device_folder = ""
         try:
             root = Path(text).expanduser().resolve()
         except (OSError, RuntimeError, ValueError):
@@ -1333,8 +1364,13 @@ class LiveVoiceSession:
                 tool_args=json.dumps(args or {}, ensure_ascii=False),
             )
         )
+        op = str((args or {}).get("op") or "")
+        if action in {"mail", "calendar"} or (action == "files" and op == "search"):
+            wait = 120.0
+        else:
+            wait = 45.0
         try:
-            return await asyncio.wait_for(future, timeout=45)
+            return await asyncio.wait_for(future, timeout=wait)
         except TimeoutError:
             return "Устройство не ответило."
         finally:
@@ -1724,13 +1760,13 @@ class LiveVoiceSession:
                 VoiceEvent(type="agent", text="В этой группе пока нет ботов.", final=True)
             )
         else:
-            for name, prompt, folder in prompts:
+            for name, prompt, folder, agent in prompts:
                 if cancel.is_set() or self._closed:
                     return
                 if folder:
                     self.pin_workspace(folder)
                 try:
-                    stopped = await self._play_reply(prompt, cancel, speaker=name)
+                    stopped = await self._play_reply(prompt, cancel, speaker=name, run_agent=agent)
                 except Exception as exc:
                     logger.exception("group bot reply failed")
                     await self._emit(
@@ -1775,13 +1811,24 @@ class LiveVoiceSession:
                 return
             if echo:
                 await self._emit(VoiceEvent(type="transcript", text=(shown or text), final=True))
+            note = self.device_context()
+            if note:
+                text = note + "\n\n" + text
             from core.bots.chat import direct_prompt, is_bot_chat, is_group_chat
 
             if is_group_chat(self.conversation_id):
                 await self._turn_bot_group(text, cancel)
                 return
-            if is_bot_chat(self.conversation_id) and not run_agent:
+            if is_bot_chat(self.conversation_id):
                 self._pin_bot_chat(self.conversation_id)
+                if not str(run_agent or "").strip():
+                    from core.bots.chat import bot_id_from_chat
+                    from core.bots.store import BotStore, bot_agent
+
+                    profile = str(getattr(self.hooks, "_profile", "default") or "default")
+                    run_agent = bot_agent(
+                        BotStore(profile).get(bot_id_from_chat(self.conversation_id))
+                    )
                 wrapped = direct_prompt(
                     str(getattr(self.hooks, "_profile", "default") or "default"),
                     self.conversation_id,

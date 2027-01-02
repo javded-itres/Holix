@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import uuid
+from pathlib import Path
 
 from core.voice.hooks import AgentVoiceHooks
 from core.voice.live import LiveVoiceSession, VoiceEvent
@@ -30,6 +31,50 @@ class MessengerBody(BaseModel):
 class VoiceUploadBody(BaseModel):
     name: str = ""
     data: str = ""
+    folder: str = ""
+    rel: str = ""
+
+
+def phone_workspace_file(profile: str, folder: str, rel: str) -> tuple[Path, Path]:
+    """Directory and file for a phone-picked workspace under the profile tree.
+
+    The phone cannot hand the agent its own filesystem path. Files land in
+    ``<profile>/workspace/phone/<folder>/`` so a workspace pin can read them.
+    Each path piece is a single file name, then the result must stay under
+    that profile directory.
+    """
+    from core.profile.names import ProfileNameError, _realpath_under, profile_dir_for_name
+
+    def leaf(value: str) -> str:
+        # basename drops any directory the client tried to sneak in.
+        name = os.path.basename(value.replace("\\", "/").replace("\x00", ""))
+        name = name.strip().strip(".")
+        if not name or name in {".", ".."}:
+            return ""
+        return name[:80]
+
+    base = profile_dir_for_name(profile) / "workspace" / "phone"
+    try:
+        root = _realpath_under(base, leaf(folder) or "folder")
+    except ProfileNameError as exc:
+        raise HTTPException(status_code=400, detail="bad folder") from exc
+
+    raw = str(rel or "").replace("\\", "/")
+    if raw.startswith("/") or raw in {".", ".."} or raw.startswith("../") or "/../" in f"/{raw}/":
+        raise HTTPException(status_code=400, detail="bad path")
+    parts: list[str] = []
+    for part in raw.split("/"):
+        if part in {"", "."}:
+            continue
+        name = leaf(part)
+        if not name:
+            raise HTTPException(status_code=400, detail="bad path")
+        parts.append(name)
+    try:
+        target = _realpath_under(root, *parts) if parts else root
+    except ProfileNameError as exc:
+        raise HTTPException(status_code=400, detail="bad path") from exc
+    return root, target
 
 
 class VoiceSettingsBody(BaseModel):
@@ -145,6 +190,18 @@ async def upload_voice_file(
         raw = base64.b64decode(body.data or "", validate=False)
     except Exception as exc:
         raise HTTPException(status_code=400, detail="bad file") from exc
+    if (body.folder or "").strip():
+        root, target = phone_workspace_file(
+            _profile_name(profile), body.folder, body.rel or body.name
+        )
+        root.mkdir(parents=True, exist_ok=True)
+        if target == root:
+            return {"path": str(root), "root": str(root), "name": root.name}
+        if not raw or len(raw) > 12_000_000:
+            raise HTTPException(status_code=413, detail="file is empty or too large")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+        return {"path": str(target), "root": str(root), "name": target.name}
     if not raw or len(raw) > 12_000_000:
         raise HTTPException(status_code=413, detail="file is empty or too large")
     original = Path(body.name or "file").name
@@ -617,8 +674,15 @@ async def voice_live(ws: WebSocket) -> None:
                 session.decide_ask(str(payload.get("id") or ""), str(payload.get("text") or ""))
             elif kind == "workspace":
                 folder = str(payload.get("text") or "").strip()
+                marker = payload.get("phone")
+                on_phone = marker is True or str(marker or "").strip().lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                    "on",
+                }
                 if folder:
-                    session.pin_workspace(folder)
+                    session.pin_workspace(folder, phone=on_phone)
                 else:
                     session.announce_workspace()
             elif kind == "agent":
@@ -1205,6 +1269,7 @@ async def _handle_bots(
                 group=str(item.get("group") or ""),
                 start=_bot_start_flag(item.get("start")),
                 workspace=str(item.get("workspace") or "") if "workspace" in item else None,
+                agent=str(item.get("agent") or "") if "agent" in item else None,
                 keep_id=previous,
             )
         except ValueError as exc:

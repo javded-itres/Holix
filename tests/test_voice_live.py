@@ -723,6 +723,14 @@ def test_file_tab_hears_the_current_workspace(tmp_path, monkeypatch) -> None:
         event = session._events.get_nowait()
         assert event.type == "cue" and event.state == "workspace"
         assert event.text == str(other.resolve())
+        phone = "/var/mobile/Containers/Data/Application/phone/Documents/Чертежи"
+        assert session.pin_workspace(phone, phone=True) == phone
+        assert session.current_workspace() == phone
+        assert phone in session.device_context()
+        assert "device_action" in session.device_context()
+        assert session.pin_workspace(str(other)) == str(other.resolve())
+        assert session.device_context() == ""
+        assert session.current_workspace() == str(other.resolve())
     finally:
         session.close()
 

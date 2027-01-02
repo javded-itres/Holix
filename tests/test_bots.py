@@ -131,6 +131,34 @@ def test_bot_workspace_is_a_real_folder(holix_home, tmp_path) -> None:
     assert overlay_workspace_root("dialogue", "bot-mail") == str(folder.resolve())
 
 
+def test_bot_keeps_a_known_agent(holix_home) -> None:
+    from core.subagents.store import CustomSubAgentType, SubAgentTypeStore
+
+    SubAgentTypeStore("dialogue").upsert(
+        CustomSubAgentType(name="mailer", description="Почта", system_prompt="Ты почтовый агент.")
+    )
+    store = BotStore("dialogue")
+    saved = store.upsert("mail", "Читай почту", agent="Mailer")
+    assert saved["agent"] == "mailer"
+    kept = store.upsert("mail", "Читай почту и складывай счета")
+    assert kept["agent"] == "mailer"
+    cleared = store.upsert("mail", "Читай почту", agent="")
+    assert cleared["agent"] == ""
+    with pytest.raises(ValueError):
+        store.upsert("mail", "Читай почту", agent="nobody")
+    store.upsert("mail", "Читай почту", agent="coder")
+    from core.bots.chat import direct_prompt, group_reply_prompts
+
+    private = direct_prompt("dialogue", "bot-mail", "что в почте")
+    assert private is not None and "coder" in private
+    store.upsert("poster", "Публикуй", group="office", agent="mailer")
+    store.upsert("mail", "Читай почту", group="office")
+    prompts = group_reply_prompts("dialogue", "office", "проверь")
+    by_name = {name: agent for name, _prompt, _folder, agent in prompts}
+    assert by_name["poster"] == "mailer"
+    assert by_name["mail"] == "coder"
+
+
 def test_editing_a_bot_renames_the_same_row(holix_home) -> None:
     store = BotStore("dialogue")
     store.upsert("mail", "Читай почту", group="office")
@@ -171,8 +199,17 @@ async def test_play_bot_turn_uses_the_open_chat(holix_home) -> None:
             self._story: list[VoiceEvent] = []
             self.seen: dict[str, str] = {}
 
+        def set_run_agent(self, name: str) -> str:
+            self.seen_agent = name
+            return name
+
         def submit_text(self, text: str, mode: str = "", shown: str = "", **_kwargs) -> None:
-            self.seen = {"text": text, "mode": mode, "shown": shown}
+            self.seen = {
+                "text": text,
+                "mode": mode,
+                "shown": shown,
+                "agent": getattr(self, "seen_agent", ""),
+            }
 
             async def go() -> None:
                 self._story.append(VoiceEvent(type="transcript", text=shown, final=True))
@@ -194,10 +231,20 @@ async def test_play_bot_turn_uses_the_open_chat(holix_home) -> None:
             "You are the bot mail.\nStanding orders:\nчитай",
             shown="Запуск по расписанию",
         )
+        assert text == "одно письмо"
+        assert fake.seen["mode"] == "react"
+        assert fake.seen["agent"] == ""
+        text = await play_bot_turn(
+            "dialogue",
+            "bot-mail",
+            "You are the bot mail.\nStanding orders:\nчитай",
+            shown="Запуск по расписанию",
+            run_agent="Coder",
+        )
     finally:
         rooms._rooms.pop(("dialogue", "local", "bot-mail"), None)
     assert text == "одно письмо"
-    assert fake.seen["mode"] == "react"
+    assert fake.seen["agent"] == "coder"
     assert fake.seen["shown"] == "Запуск по расписанию"
     assert fake.seen["text"].startswith("You are the bot ")
 
@@ -287,7 +334,7 @@ async def test_run_bot_posts_the_group_note_and_not_a_second_private_line(
     announced: list[tuple] = []
     published: list[tuple] = []
 
-    async def play(_profile, conversation_id, prompt, *, shown=""):
+    async def play(_profile, conversation_id, prompt, *, shown="", run_agent=""):
         assert conversation_id == "bot-mail"
         assert shown == "Запуск по расписанию"
         assert prompt.startswith("You are the bot ")
@@ -378,8 +425,9 @@ def test_bot_chats_are_separate_from_the_group(holix_home) -> None:
     assert direct_prompt("dialogue", "bot-missing", "привет") is None
     prompts = group_reply_prompts("dialogue", "office", "Проверьте почту")
     assert len(prompts) == 2
-    assert {name for name, _prompt, _folder in prompts} == {"mail", "poster"}
-    assert all("Проверьте почту" in prompt for _name, prompt, _folder in prompts)
+    assert {name for name, _prompt, _folder, _agent in prompts} == {"mail", "poster"}
+    assert all("Проверьте почту" in prompt for _name, prompt, _folder, _agent in prompts)
+    assert {agent for _name, _prompt, _folder, agent in prompts} == {""}
     publish_chat_line("dialogue", "bot-mail", "Писем нет")
     holder = LiveVoiceSession.__new__(LiveVoiceSession)
     holder._story = []

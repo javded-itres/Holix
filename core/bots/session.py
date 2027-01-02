@@ -37,6 +37,7 @@ async def play_bot_turn(
     prompt: str,
     *,
     shown: str = _SHOWN,
+    run_agent: str = "",
 ) -> str | None:
     """Play one standing order in the bot's chat.
 
@@ -57,7 +58,13 @@ async def play_bot_turn(
         session, created = opened
         if bot_chat_busy(profile, conversation_id):
             raise BotBusy(conversation_id)
-    return await _drive(session, text, shown=(shown or _SHOWN).strip(), created=created)
+    return await _drive(
+        session,
+        text,
+        shown=(shown or _SHOWN).strip(),
+        created=created,
+        run_agent=(run_agent or "").strip().lower(),
+    )
 
 
 def _session(profile: str, conversation_id: str) -> Any:
@@ -92,7 +99,9 @@ async def _open_bot_session(profile: str, conversation_id: str) -> tuple[Any, bo
     return session, created
 
 
-async def _drive(session: Any, prompt: str, *, shown: str, created: bool) -> str:
+async def _drive(
+    session: Any, prompt: str, *, shown: str, created: bool, run_agent: str = ""
+) -> str:
     turn = getattr(session, "_turn", None)
     if turn is not None and not turn.done():
         raise BotBusy(getattr(session, "conversation_id", ""))
@@ -106,6 +115,8 @@ async def _drive(session: Any, prompt: str, *, shown: str, created: bool) -> str
     subscribe = getattr(session, "subscribe", None)
     queue = subscribe() if subscribe is not None else None
     try:
+        if hasattr(session, "set_run_agent"):
+            session.set_run_agent(run_agent)
         session.submit_text(prompt, mode="react", shown=shown)
         task = getattr(session, "_turn", None)
         if task is None:
