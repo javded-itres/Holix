@@ -393,6 +393,41 @@ def test_groups_are_created_then_chosen(holix_home) -> None:
     assert store.remove_group("нет") is False
 
 
+def test_group_chat_uses_one_shared_folder(holix_home, tmp_path) -> None:
+    from core.bots.chat import group_reply_prompts
+
+    shared = tmp_path / "group"
+    own = tmp_path / "mail"
+    shared.mkdir()
+    own.mkdir()
+    store = BotStore("dialogue")
+    store.save_group("office")
+    assert store.set_group_workspace("office", str(shared)) == str(shared.resolve())
+    store.upsert("mail", "Читай почту", group="office", workspace=str(own))
+    store.upsert("poster", "Публикуй картинки", group="office")
+    assert store.group_workspace_info("office") == (str(shared.resolve()), False)
+    prompts = group_reply_prompts("dialogue", "office", "Проверьте почту")
+    assert {folder for _name, prompt, folder, _agent in prompts} == {str(shared.resolve())}
+    assert all(
+        "Working directory: " + str(shared.resolve()) in prompt for _n, prompt, _f, _a in prompts
+    )
+    store.upsert("mail", "Читай почту дальше", group="office")
+    assert store.list_group_workspaces()["office"] == str(shared.resolve())
+    store.set_group_workspace("office", "")
+    prompts = group_reply_prompts("dialogue", "office", "Проверьте почту")
+    by_name = {name: folder for name, _prompt, folder, _agent in prompts}
+    assert by_name["mail"] == str(own.resolve())
+    assert by_name["poster"] == ""
+    phone = store.set_group_workspace("office", "Документы", phone=True)
+    assert phone == "Документы"
+    assert store.group_workspace_info("office") == ("Документы", True)
+    assert group_reply_prompts("dialogue", "office", "ещё")[0][2] == "Документы"
+    with pytest.raises(ValueError):
+        store.set_group_workspace("office", str(tmp_path / "missing"))
+    assert store.remove_group("office") is True
+    assert store.list_group_workspaces() == {}
+
+
 def test_direct_note_roundtrip(holix_home) -> None:
     note = post_message("dialogue", "office", "mail", "проверка")
     assert note is not None
@@ -467,3 +502,28 @@ def test_bot_chats_are_separate_from_the_group(holix_home) -> None:
     group_room.load_story()
     assert group_room._story[-1].speaker == "mail"
     assert group_room._story[-1].text == "одно письмо"
+
+
+def test_off_schedule_is_not_due_and_answers_only_by_name(holix_home) -> None:
+    from core.bots.chat import group_reply_prompts
+    from core.bots.store import normalize_schedule
+
+    assert normalize_schedule("off") == ""
+    assert normalize_schedule("по вызову") == ""
+    assert normalize_schedule("") == "*/15 * * * *"
+    store = BotStore("dialogue")
+    store.upsert("майя", "Пиши отчёты", group="office", schedule="off", start=True)
+    store.upsert("лев", "Смотри сайт", group="office", schedule="0 * * * *", start=True)
+    rows = {row["id"]: row for row in store.list_bots()}
+    assert rows["майя"]["schedule"] == ""
+    assert rows["майя"]["state"] == "stopped"
+    assert not is_due(rows["майя"], datetime.now(UTC))
+    assert is_due(rows["лев"], datetime.now(UTC))
+    assert store.set_state("майя", "running")["state"] == "stopped"
+    quiet = group_reply_prompts("dialogue", "office", "Что нового?")
+    assert [name for name, _prompt, _folder, _agent in quiet] == ["лев"]
+    called = group_reply_prompts("dialogue", "office", "@Майя, напиши отчёт")
+    assert [name for name, prompt, _folder, _agent in called] == ["майя"]
+    assert "called you by name" in called[0][1]
+    both = group_reply_prompts("dialogue", "office", "Майя и Лев, проверьте")
+    assert {name for name, _prompt, _folder, _agent in both} == {"майя", "лев"}

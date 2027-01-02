@@ -139,6 +139,8 @@ def pin_bot_workspace(profile: str, conversation_id: str, folder: str) -> str:
 def is_due(bot: dict[str, Any], now: datetime) -> bool:
     if str(bot.get("state") or "") != "running":
         return False
+    if not str(bot.get("schedule") or "").strip():
+        return False
     raw = str(bot.get("next_run_at") or "").strip()
     if not raw:
         return True

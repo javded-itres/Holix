@@ -1752,19 +1752,35 @@ class LiveVoiceSession:
     async def _turn_bot_group(self, text: str, cancel: asyncio.Event) -> None:
         """Each bot in the group answers in its own bubble. The main agent does not."""
         from core.bots.chat import group_from_chat, group_reply_prompts
+        from core.bots.store import BotStore
 
         profile = str(getattr(self.hooks, "_profile", "default") or "default").strip() or "default"
-        prompts = group_reply_prompts(profile, group_from_chat(self.conversation_id), text)
+        label = group_from_chat(self.conversation_id)
+        shared, phone = BotStore(profile).group_workspace_info(label)
+        prompts = group_reply_prompts(profile, label, text)
         if not prompts:
-            await self._emit(
-                VoiceEvent(type="agent", text="В этой группе пока нет ботов.", final=True)
+            members = [
+                row for row in BotStore(profile).list_bots() if str(row.get("group") or "") == label
+            ]
+            note = (
+                "Напишите имя бота, и он возьмётся за работу."
+                if members
+                else "В этой группе пока нет ботов."
             )
+            await self._emit(VoiceEvent(type="agent", text=note, final=True))
         else:
             for name, prompt, folder, agent in prompts:
                 if cancel.is_set() or self._closed:
                     return
-                if folder:
+                if shared and phone:
+                    self.pin_workspace(shared, phone=True)
+                elif folder:
                     self.pin_workspace(folder)
+                else:
+                    try:
+                        self._pin_dialogue_workspace(self.conversation_id)
+                    except Exception:
+                        logger.debug("group workspace pin failed", exc_info=True)
                 try:
                     stopped = await self._play_reply(prompt, cancel, speaker=name, run_agent=agent)
                 except Exception as exc:

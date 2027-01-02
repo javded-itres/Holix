@@ -1203,9 +1203,13 @@ async def _handle_bots(
     *,
     lock: asyncio.Lock,
 ) -> None:
-    """Bots tab RPC over the voice socket. Ops: list, save, start, stop, delete, save_group, delete_group."""
+    """Bots tab RPC over the voice socket.
+
+    Ops: list, save, start, stop, delete, save_group, delete_group,
+    save_group_workspace.
+    """
     from core.bots.runner import kick_bot, stop_bot_task
-    from core.bots.store import BotStore
+    from core.bots.store import BotStore, slug_group
 
     op = str(payload.get("op") or "").strip().lower()
     store = BotStore(profile)
@@ -1220,6 +1224,36 @@ async def _handle_bots(
                 "op": "list",
                 "items": store.list_bots(),
                 "groups": store.list_groups(),
+                "group_workspaces": store.list_group_workspaces(),
+            }
+        )
+        return
+    if op == "save_group_workspace":
+        phone = payload.get("phone") in {True, "true", "1", 1, "yes", "on"}
+        try:
+            folder = store.set_group_workspace(
+                str(payload.get("name") or ""),
+                str(payload.get("workspace") or ""),
+                phone=phone,
+            )
+        except ValueError as exc:
+            await send(
+                {
+                    "type": "bots",
+                    "op": "group_workspace_saved",
+                    "ok": False,
+                    "text": _agent_error(exc),
+                }
+            )
+            return
+        await send(
+            {
+                "type": "bots",
+                "op": "group_workspace_saved",
+                "ok": True,
+                "name": slug_group(str(payload.get("name") or "")),
+                "workspace": folder,
+                "group_workspaces": store.list_group_workspaces(),
             }
         )
         return
@@ -1278,8 +1312,10 @@ async def _handle_bots(
         saved_id = str(saved.get("id") or "")
         if previous and previous != saved_id:
             stop_bot_task(profile, previous)
-        if saved.get("state") == "running":
+        if str(saved.get("schedule") or "").strip() and saved.get("state") == "running":
             kick_bot(profile, saved_id)
+        elif not str(saved.get("schedule") or "").strip():
+            stop_bot_task(profile, saved_id)
         await send({"type": "bots", "op": "saved", "ok": True, "item": saved})
         return
     if op in {"start", "stop"}:
@@ -1292,9 +1328,13 @@ async def _handle_bots(
         if row is None:
             await send({"type": "bots", "op": op, "ok": False, "text": "Нет такого бота"})
             return
-        if op == "start":
+        if (
+            op == "start"
+            and str(row.get("schedule") or "").strip()
+            and row.get("state") == "running"
+        ):
             kick_bot(profile, str(row.get("id") or ""))
-        else:
+        elif op == "stop":
             stop_bot_task(profile, str(row.get("id") or ""))
         await send({"type": "bots", "op": op, "ok": True, "item": row})
         return
