@@ -851,8 +851,41 @@ def _builtin_row(
     }
 
 
-def _agent_catalog(agent: object) -> dict:
-    """Installed MCP servers and skills offered to the Agents editor."""
+def _agent_model_menu(profile: str) -> dict:
+    """Models an agent may pin, plus the profile's main model."""
+    from core.models.menu import build_models_menu
+
+    main_model = ""
+    provider = ""
+    models: list[dict] = []
+    try:
+        menu = build_models_menu(profile)
+    except Exception:
+        logger.debug("agent model menu unavailable", exc_info=True)
+        return {"main_model": "", "provider": "", "models": []}
+    for preset in menu.presets:
+        if preset.slot_id == "main" and preset.model:
+            main_model = str(preset.model)
+            provider = str(preset.provider or "")
+            break
+    seen: set[tuple[str, str]] = set()
+    for prov in menu.providers:
+        if not provider:
+            provider = str(prov.name or "")
+        for mid in prov.models:
+            name = str(mid or "").strip()
+            if not name:
+                continue
+            key = (prov.name, name)
+            if key in seen:
+                continue
+            seen.add(key)
+            models.append({"id": f"prov:{prov.name}:{name}", "label": name})
+    return {"main_model": main_model, "provider": provider, "models": models}
+
+
+def _agent_catalog(agent: object, profile: str = "") -> dict:
+    """Installed MCP servers, skills, and models offered to the Agents editor."""
     from core.mcp.assign import mcp_server_incomplete
 
     cfg = getattr(agent, "config", None)
@@ -880,7 +913,10 @@ def _agent_catalog(agent: object) -> dict:
                 "category": str((skill or {}).get("category") or ""),
             }
         )
-    return {"servers": servers, "skills": skills}
+    menu = (
+        _agent_model_menu(profile) if profile else {"main_model": "", "provider": "", "models": []}
+    )
+    return {"servers": servers, "skills": skills, **menu}
 
 
 _brief_tasks: dict[tuple[int, str], asyncio.Task] = {}
@@ -1228,6 +1264,12 @@ async def _handle_bots(
             }
         )
         return
+    if op == "board":
+        from core.bots.board import board_view
+
+        view = board_view(profile, str(payload.get("name") or payload.get("group") or ""))
+        await send({"type": "bots", "op": "board", "ok": True, **view})
+        return
     if op == "save_group_workspace":
         phone = payload.get("phone") in {True, "true", "1", 1, "yes", "on"}
         try:
@@ -1369,7 +1411,9 @@ async def _handle_agents(
         await _agents_send(ws, lock, {"type": "agents", "op": "list", "items": items})
         return
     if op == "catalog":
-        await _agents_send(ws, lock, {"type": "agents", "op": "catalog", **_agent_catalog(agent)})
+        await _agents_send(
+            ws, lock, {"type": "agents", "op": "catalog", **_agent_catalog(agent, profile)}
+        )
         return
     if op == "save":
         from core.subagents.registry import get_subagent_config, is_builtin_subagent

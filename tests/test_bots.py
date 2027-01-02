@@ -527,3 +527,74 @@ def test_off_schedule_is_not_due_and_answers_only_by_name(holix_home) -> None:
     assert "called you by name" in called[0][1]
     both = group_reply_prompts("dialogue", "office", "Майя и Лев, проверьте")
     assert {name for name, _prompt, _folder, _agent in both} == {"майя", "лев"}
+
+
+def test_office_board_lists_todos_sdd_and_the_main_request(holix_home, tmp_path) -> None:
+    from core.bots.board import board_view
+    from core.runtime.session_goal import start_goal
+    from core.runtime.todo_list import replace_todos
+    from core.sdd.store import SpecStore
+
+    folder = tmp_path / "job"
+    folder.mkdir()
+    store = BotStore("dialogue")
+    store.upsert("майя", "Пиши отчёты", group="office")
+    store.upsert("лев", "Смотри сайт", group="other")
+    store.set_group_workspace("office", str(folder))
+    replace_todos(
+        "dialogue",
+        "bot-майя",
+        [
+            {"id": "1", "content": "Собрать отчёт", "status": "in_progress"},
+            {"id": "2", "content": "Отправить", "status": "completed"},
+        ],
+    )
+    SpecStore(folder).init()
+    SpecStore(folder).create_change("desk", request="Сделать доску задач")
+    tasks = folder / "openspec" / "changes" / "desk" / "tasks.md"
+    tasks.write_text(
+        "# Tasks: desk\n\n"
+        "- [x] 1.1 Каркас\n"
+        "  - **assignee:** `coder`\n"
+        "- [ ] 1.2 Вкладки\n"
+        "  - **assignee:** `coder`\n",
+        encoding="utf-8",
+    )
+    view = board_view("dialogue", "office")
+    assert [agent["id"] for agent in view["agents"]] == ["майя"]
+    assert [item["content"] for item in view["agents"][0]["items"]] == [
+        "Собрать отчёт",
+        "Отправить",
+    ]
+    assert view["sdd"][0]["change_id"] == "desk"
+    assert [task["done"] for task in view["sdd"][0]["tasks"]] == [True, False]
+    assert view["request"]["text"] == "Сделать доску задач"
+    assert view["request"]["status"] == "in_progress"
+    start_goal("dialogue", "botgroup-office", "Показать доску")
+    pinned = board_view("dialogue", "office")
+    assert pinned["request"]["text"] == "Показать доску"
+    assert pinned["request"]["status"] == "in_progress"
+
+
+def test_office_board_uses_the_folder_every_bot_shares(holix_home, tmp_path) -> None:
+    from core.bots.board import board_view
+    from core.sdd.store import SpecStore
+
+    shared = tmp_path / "shared"
+    other = tmp_path / "other"
+    shared.mkdir()
+    other.mkdir()
+    store = BotStore("dialogue")
+    store.upsert("майя", "Пиши отчёты", group="office", workspace=str(shared))
+    store.upsert("лев", "Смотри сайт", group="office", workspace=str(shared))
+    SpecStore(shared).init()
+    SpecStore(shared).create_change("desk", request="Общая задача группы")
+    view = board_view("dialogue", "office")
+    assert view["request"]["text"] == "Общая задача группы"
+    assert view["request"]["status"] == "in_progress"
+    assert view["sdd"][0]["change_id"] == "desk"
+
+    store.upsert("лев", "Смотри сайт", group="office", workspace=str(other))
+    split = board_view("dialogue", "office")
+    assert split["sdd"] == []
+    assert split["request"]["text"] == ""

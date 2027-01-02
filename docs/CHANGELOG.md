@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 1.1.34 — 2027-01-02
+
+### Added
+
+- **Office board** — a group can list each bot's tasks, the shared SDD tasks, and the main request with its status. When the group has no folder of its own, the board uses the directory every member already shares. A phone path is not opened as a local tree.
+
+- **Agent model** — the Agents editor can keep the model from the main settings or pin another available model. An empty choice follows the main settings when that model changes later.
+
+### Tests
+
+- The office board covers private todos, a shared SDD list, the main request, and two different working directories.
+
 ## 1.1.33 — 2027-01-02
 
 ### Added
