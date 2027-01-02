@@ -84,7 +84,9 @@ class SaveBotTool(BaseTool):
                     "type": "string",
                     "description": (
                         "When it runs. Phrases like 'every 15 minutes', 'каждые 30 минут', "
-                        "'каждый день в 9 утра', or a 5-field cron. Empty means every 15 minutes."
+                        "'каждый день в 9 утра', or a 5-field cron. Empty means every 15 minutes. "
+                        "Pass 'off' to disable the regular run: the user calls that bot by name "
+                        "in the group chat when there is work."
                     ),
                 },
                 "group": {
@@ -143,21 +145,23 @@ class SaveBotTool(BaseTool):
             )
         except ValueError as exc:
             return f"Error: {exc}. A Holix profile was not created."
-        if saved.get("state") == "running":
+        manual = not str(saved.get("schedule") or "").strip()
+        if saved.get("state") == "running" and not manual:
             kick_bot(profile, str(saved.get("id") or ""))
-        started = saved.get("state") == "running"
+        started = saved.get("state") == "running" and not manual
+        if manual:
+            tail = "It has no regular schedule. Call it by name in the group chat."
+        elif started:
+            tail = "The first run has been started."
+        else:
+            tail = "It is stopped until the user starts it."
         return (
             f"Saved bot '{saved.get('name')}' on profile '{profile}'. "
-            f"Schedule: {saved.get('schedule')}. Group: {saved.get('group') or 'none'}. "
+            f"Schedule: {saved.get('schedule') or 'on call'}. Group: {saved.get('group') or 'none'}. "
             f"Folder: {saved.get('workspace') or 'profile'}. "
             f"Agent: {saved.get('agent') or 'main'}. "
             f"State: {saved.get('state')}. "
-            "It is in the Desktop Bots tab. A Holix profile was not created. "
-            + (
-                "The first run has been started."
-                if started
-                else "It is stopped until the user starts it."
-            )
+            "It is in the Desktop Bots tab. A Holix profile was not created. " + tail
         )
 
 
@@ -220,6 +224,11 @@ class ControlBotTool(BaseTool):
             row = store.set_state(name, "running")
             if row is None:
                 return f"Error: no bot named '{name}'."
+            if row.get("state") != "running":
+                return (
+                    f"Bot '{row.get('name')}' has no regular schedule. "
+                    "Call it by name in the group chat."
+                )
             kick_bot(profile, str(row.get("id") or ""))
             return f"Bot '{row.get('name')}' is running. A run has been started."
         row = store.set_state(name, "stopped")

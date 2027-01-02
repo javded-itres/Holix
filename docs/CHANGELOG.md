@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 1.1.33 — 2027-01-02
+
+### Added
+
+- **Group working folder** — a bot group can share one working directory. On the computer the path has to exist. On the phone the folder stays on the phone.
+
+- **Call a bot by name** — a schedule can be off («по вызову»). That bot does not start on a timer. In the group chat it answers only when the message names it, including `@name`. Bots that still have a schedule keep answering the group as before.
+
+### Fixed
+
+- **Manual bots** — starting a bot that has no schedule does not kick a run. Clearing the schedule stops the running task and leaves the bot stopped.
+
 ## 1.1.32 — 2027-01-02
 
 ### Added

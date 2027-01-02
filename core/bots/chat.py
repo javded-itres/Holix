@@ -8,6 +8,7 @@ shows them. Agent memory alone never reaches the page.
 from __future__ import annotations
 
 import json
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -96,6 +97,27 @@ def direct_prompt(profile: str, conversation_id: str, user_text: str) -> str | N
     )
 
 
+def _name_in_text(text: str, name: str) -> bool:
+    token = (name or "").strip().lower()
+    if not token:
+        return False
+    return re.search(rf"(?<![\w]){re.escape(token)}(?![\w])", text, flags=re.UNICODE) is not None
+
+
+def mentioned_bots(text: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Bots whose name appears as a word in the message, including @name."""
+    raw = (text or "").strip().lower()
+    if not raw:
+        return []
+    found: list[dict[str, Any]] = []
+    for row in rows:
+        name = str(row.get("name") or row.get("id") or "").strip().lower()
+        forms = {name, name.replace("-", " ")}
+        if any(_name_in_text(raw, form) for form in forms if form):
+            found.append(row)
+    return found
+
+
 def group_reply_prompts(
     profile: str,
     group: str,
@@ -105,7 +127,8 @@ def group_reply_prompts(
 ) -> list[tuple[str, str, str, str]]:
     """One prompt per bot in the group, capped so one message cannot fan out forever.
 
-    The third item is that bot's working directory, or empty for the profile folder.
+    The third item is the group folder when one is set, otherwise that bot's
+    own working directory, or empty for the profile folder.
     The fourth item is the Agents-tab agent, or empty for the main dialogue agent.
     """
     from core.bots.mail import recent_messages
@@ -115,7 +138,15 @@ def group_reply_prompts(
     user = (user_text or "").strip()
     if not label or not user:
         return []
-    rows = [row for row in BotStore(profile).list_bots() if str(row.get("group") or "") == label]
+    store = BotStore(profile)
+    shared, _phone = store.group_workspace_info(label)
+    rows = [row for row in store.list_bots() if str(row.get("group") or "") == label]
+    named = mentioned_bots(user, rows)
+    if named:
+        rows = named
+    else:
+        rows = [row for row in rows if str(row.get("schedule") or "").strip()]
+    named_ids = {str(row.get("id") or "") for row in named}
     notes = recent_messages(profile, label)
     if notes:
         note_block = "\n".join(
@@ -127,7 +158,7 @@ def group_reply_prompts(
     prompts: list[tuple[str, str, str, str]] = []
     for row in rows[: max(0, limit)]:
         name = str(row.get("name") or row.get("id") or "bot")
-        folder = bot_folder(row)
+        folder = shared or bot_folder(row)
         chosen = bot_agent(row)
         folder_line = ""
         if folder:
@@ -146,12 +177,20 @@ def group_reply_prompts(
             )
             + f"{folder_line}\n"
             f"Recent group notes:\n{note_block}\n\n"
-            "The user wrote in the group chat. "
-            "If the message asks you to act, do the work. "
-            "Otherwise answer in one or two sentences. "
-            "Speak only for yourself. "
-            "You may call bot_say to leave a note for later runs.\n"
-            f"User: {user}"
+            + (
+                "The user called you by name in the group chat. "
+                "Do the work they asked. If they did not name a task, "
+                "do your standing orders once. "
+                "Speak only for yourself. "
+                "You may call bot_say to leave a note for later runs.\n"
+                if str(row.get("id") or "") in named_ids
+                else "The user wrote in the group chat. "
+                "If the message asks you to act, do the work. "
+                "Otherwise answer in one or two sentences. "
+                "Speak only for yourself. "
+                "You may call bot_say to leave a note for later runs.\n"
+            )
+            + f"User: {user}"
         )
         prompts.append((name, prompt, folder, chosen))
     return prompts

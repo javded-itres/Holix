@@ -93,9 +93,16 @@ def normalize_agent(value: str, *, profile: str) -> str:
     return key
 
 
+_OFF_SCHEDULE = frozenset(
+    {"off", "none", "manual", "disabled", "вызов", "по вызову", "по-вызову", "без расписания"}
+)
+
+
 def normalize_schedule(value: str) -> str:
-    """Cron expression. Empty becomes every 15 minutes."""
+    """Cron expression. Empty becomes every 15 minutes. ``off`` stores no schedule."""
     raw = (value or "").strip()
+    if raw.lower() in _OFF_SCHEDULE:
+        return ""
     if not raw:
         return _DEFAULT_SCHEDULE
     from core.cron.schedule_parse import parse_schedule_to_cron
@@ -203,7 +210,10 @@ class BotStore:
             current["brief"] = orders
             current["schedule"] = cron
             current["group"] = label
-            _, groups = self._load()
+            if not cron:
+                current["state"] = "stopped"
+                current["next_run_at"] = ""
+            _, groups, _spaces, _phones = self._load()
             if label and label not in groups:
                 groups.append(label)
             if workspace is not None:
@@ -214,7 +224,7 @@ class BotStore:
                 current["agent"] = normalize_agent(agent, profile=self.profile)
             elif not str(current.get("agent") or "").strip():
                 current["agent"] = ""
-            if start is True:
+            if start is True and cron:
                 current["state"] = "running"
                 current["next_run_at"] = now
             elif start is False:
@@ -232,8 +242,12 @@ class BotStore:
             current = next((row for row in bots if row.get("id") == bot_id), None)
             if current is None:
                 return None
-            current["state"] = "running" if running else "stopped"
-            current["next_run_at"] = _now() if running else ""
+            if running and not str(current.get("schedule") or "").strip():
+                current["state"] = "stopped"
+                current["next_run_at"] = ""
+            else:
+                current["state"] = "running" if running else "stopped"
+                current["next_run_at"] = _now() if running else ""
             current["updated_at"] = _now()
             self._write(bots)
             return dict(current)
@@ -257,7 +271,7 @@ class BotStore:
     def list_groups(self) -> list[str]:
         """Saved groups, then any group a bot still uses."""
         with _lock_for(self.path):
-            bots, groups = self._load()
+            bots, groups, _spaces, _phones = self._load()
         found = list(groups)
         for row in bots:
             label = str(row.get("group") or "")
@@ -271,11 +285,78 @@ class BotStore:
         if not label:
             raise ValueError("group name is required")
         with _lock_for(self.path):
-            bots, groups = self._load()
+            bots, groups, _spaces, _phones = self._load()
             if label not in groups:
                 groups.append(label)
                 self._write(bots, groups)
         return label
+
+    def set_group_workspace(self, name: str, workspace: str, *, phone: bool = False) -> str:
+        """Shared folder for a group chat. Empty clears it.
+
+        A phone folder is not a directory on this computer. It is stored as
+        the user picked it and the model reaches the files through the phone.
+        """
+        label = slug_group(name)
+        if not label:
+            raise ValueError("group name is required")
+        if phone:
+            folder = (workspace or "").strip()
+        else:
+            folder = normalize_workspace(workspace)
+        with _lock_for(self.path):
+            bots, groups, spaces, phones = self._load()
+            if folder:
+                spaces[label] = folder
+                if phone:
+                    phones[label] = True
+                else:
+                    phones.pop(label, None)
+            else:
+                spaces.pop(label, None)
+                phones.pop(label, None)
+            self._write(bots, groups, spaces, phones)
+        return folder
+
+    def group_workspace_info(self, name: str) -> tuple[str, bool]:
+        """Usable shared folder and whether it stays on the phone.
+
+        A desktop path that no longer exists is empty, so the chat can fall
+        back to each bot's own folder.
+        """
+        label = slug_group(name)
+        if not label:
+            return "", False
+        with _lock_for(self.path):
+            _bots, _groups, spaces, phones = self._load()
+        raw = str(spaces.get(label) or "").strip()
+        if not raw:
+            return "", False
+        if phones.get(label):
+            return raw, True
+        try:
+            return normalize_workspace(raw), False
+        except ValueError:
+            return "", False
+
+    def list_group_workspaces(self) -> dict[str, str]:
+        """Folders the group chat can still use, keyed by group slug."""
+        with _lock_for(self.path):
+            _bots, _groups, spaces, phones = self._load()
+        found: dict[str, str] = {}
+        for label, raw in spaces.items():
+            if phones.get(label):
+                text = str(raw or "").strip()
+                if text:
+                    found[label] = text
+                continue
+            try:
+                folder = normalize_workspace(str(raw or ""))
+            except ValueError:
+                continue
+            if folder:
+                found[label] = folder
+        return found
 
     def remove_group(self, name: str) -> bool:
         """Drop a group. Bots that were in it stay, without a group."""
@@ -283,14 +364,16 @@ class BotStore:
         if not label:
             return False
         with _lock_for(self.path):
-            bots, groups = self._load()
+            bots, groups, spaces, phones = self._load()
             used = any(str(row.get("group") or "") == label for row in bots)
-            if label not in groups and not used:
+            if label not in groups and not used and label not in spaces:
                 return False
             for row in bots:
                 if str(row.get("group") or "") == label:
                     row["group"] = ""
-            self._write(bots, [item for item in groups if item != label])
+            spaces.pop(label, None)
+            phones.pop(label, None)
+            self._write(bots, [item for item in groups if item != label], spaces, phones)
         return True
 
     def remove(self, name: str) -> bool:
@@ -309,15 +392,15 @@ class BotStore:
     def _read(self) -> list[dict[str, Any]]:
         return self._load()[0]
 
-    def _load(self) -> tuple[list[dict[str, Any]], list[str]]:
+    def _load(self) -> tuple[list[dict[str, Any]], list[str], dict[str, str], dict[str, bool]]:
         if not self.path.is_file():
-            return [], []
+            return [], [], {}, {}
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            return [], []
+            return [], [], {}, {}
         if not isinstance(payload, dict):
-            return [], []
+            return [], [], {}, {}
         rows = payload.get("bots")
         bots = (
             [dict(row) for row in rows if isinstance(row, dict) and row.get("id")]
@@ -331,14 +414,47 @@ class BotStore:
                 label = slug_group(str(item))
                 if label and label not in groups:
                     groups.append(label)
-        return bots, groups
+        spaces: dict[str, str] = {}
+        raw_spaces = payload.get("group_workspaces")
+        if isinstance(raw_spaces, dict):
+            for key, value in raw_spaces.items():
+                label = slug_group(str(key))
+                folder = str(value or "").strip()
+                if label and folder:
+                    spaces[label] = folder
+        phones: dict[str, bool] = {}
+        raw_phones = payload.get("group_workspace_phone")
+        if isinstance(raw_phones, dict):
+            for key, value in raw_phones.items():
+                label = slug_group(str(key))
+                if label and value and label in spaces:
+                    phones[label] = True
+        return bots, groups, spaces, phones
 
-    def _write(self, bots: list[dict[str, Any]], groups: list[str] | None = None) -> None:
-        if groups is None:
-            groups = self._load()[1]
+    def _write(
+        self,
+        bots: list[dict[str, Any]],
+        groups: list[str] | None = None,
+        workspaces: dict[str, str] | None = None,
+        phones: dict[str, bool] | None = None,
+    ) -> None:
+        if groups is None or workspaces is None or phones is None:
+            _bots, loaded_groups, loaded_spaces, loaded_phones = self._load()
+            if groups is None:
+                groups = loaded_groups
+            if workspaces is None:
+                workspaces = loaded_spaces
+            if phones is None:
+                phones = loaded_phones
         self.path.parent.mkdir(parents=True, exist_ok=True)
         blob = json.dumps(
-            {"version": 1, "bots": bots, "groups": groups},
+            {
+                "version": 1,
+                "bots": bots,
+                "groups": groups,
+                "group_workspaces": workspaces,
+                "group_workspace_phone": phones,
+            },
             ensure_ascii=False,
             indent=2,
         )
