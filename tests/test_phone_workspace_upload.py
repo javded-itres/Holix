@@ -26,6 +26,10 @@ def test_phone_folder_rejects_parent_segments(tmp_path, monkeypatch):
     )
     with pytest.raises(HTTPException):
         phone_workspace_file("dialogue", "job", "../secrets.txt")
+    with pytest.raises(HTTPException):
+        phone_workspace_file("dialogue", "job", "notes\\..\\secrets.txt")
+    with pytest.raises(HTTPException):
+        phone_workspace_file("dialogue", "job", "/etc/passwd")
 
 
 def test_phone_folder_init_is_the_directory(tmp_path, monkeypatch):

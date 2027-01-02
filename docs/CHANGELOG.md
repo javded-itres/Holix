@@ -18,6 +18,8 @@
 
 - **Desktop tool approval** — a live Desktop chat shows the approval card. Voice conversations were waiting with no card because the approval flag did not reach the tool task.
 
+- **Phone folder upload** — a file chosen on the phone is stored only inside that profile's phone workspace. A path that tries to leave the folder is refused.
+
 - **Bot group notes** — a scheduled result posted to the group chat is no longer cut after 800 characters.
 
 ## 1.1.31 — 2027-01-02

@@ -40,28 +40,40 @@ def phone_workspace_file(profile: str, folder: str, rel: str) -> tuple[Path, Pat
 
     The phone cannot hand the agent its own filesystem path. Files land in
     ``<profile>/workspace/phone/<folder>/`` so a workspace pin can read them.
+    Each path piece is a single file name, then the result must stay under
+    that profile directory.
     """
-    import re
+    from core.profile.names import ProfileNameError, _realpath_under, profile_dir_for_name
 
-    from core.profile.names import profile_dir_for_name
-
-    def segment(value: str) -> str:
-        cleaned = re.sub(r"[\\/:\x00]+", "_", value).strip().strip(".")
-        if cleaned in {"", ".", ".."}:
+    def leaf(value: str) -> str:
+        # basename drops any directory the client tried to sneak in.
+        name = os.path.basename(value.replace("\\", "/").replace("\x00", ""))
+        name = name.strip().strip(".")
+        if not name or name in {".", ".."}:
             return ""
-        return cleaned[:80]
+        return name[:80]
 
-    base = (profile_dir_for_name(profile) / "workspace" / "phone").resolve()
-    root = (base / (segment(folder) or "folder")).resolve()
-    if root != base and base not in root.parents:
-        raise HTTPException(status_code=400, detail="bad folder")
-    relative = Path(str(rel or "").replace("\\", "/"))
-    if relative.is_absolute() or ".." in relative.parts:
+    base = profile_dir_for_name(profile) / "workspace" / "phone"
+    try:
+        root = _realpath_under(base, leaf(folder) or "folder")
+    except ProfileNameError as exc:
+        raise HTTPException(status_code=400, detail="bad folder") from exc
+
+    raw = str(rel or "").replace("\\", "/")
+    if raw.startswith("/") or raw in {".", ".."} or raw.startswith("../") or "/../" in f"/{raw}/":
         raise HTTPException(status_code=400, detail="bad path")
-    parts = [bit for bit in (segment(part) for part in relative.parts) if bit]
-    target = root.joinpath(*parts).resolve() if parts else root
-    if target != root and root not in target.parents:
-        raise HTTPException(status_code=400, detail="bad path")
+    parts: list[str] = []
+    for part in raw.split("/"):
+        if part in {"", "."}:
+            continue
+        name = leaf(part)
+        if not name:
+            raise HTTPException(status_code=400, detail="bad path")
+        parts.append(name)
+    try:
+        target = _realpath_under(root, *parts) if parts else root
+    except ProfileNameError as exc:
+        raise HTTPException(status_code=400, detail="bad path") from exc
     return root, target
 
 
